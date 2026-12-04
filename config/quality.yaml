@@ -1,0 +1,9 @@
+svg:
+  require_viewbox: true
+  require_dimensions: true
+  reject_scripts: true
+  reject_foreign_object: true
+  reject_external_references: true
+geometry:
+  grid_snap: false
+  coordinate_unit: px

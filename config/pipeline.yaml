@@ -1,0 +1,12 @@
+stages:
+  - analyze
+  - decompose
+  - crop
+  - ocr
+  - build
+  - validate
+  - normalize
+  - assemble
+  - render
+  - qa
+  - export

@@ -1,0 +1,5 @@
+# Keep endpoint/model settings in .env. Model capabilities vary by server.
+default:
+  api_style: openai-chat-completions
+  supports_images: true
+  temperature: 0
