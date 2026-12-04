@@ -1,4 +1,5 @@
 from pathlib import Path
+
 from PIL import Image
 
 
@@ -23,5 +24,5 @@ def crop_component(
         "crop_height": crop.height,
         "source_origin": [left, top],
         "component_origin_in_crop": [x - left, y - top],
-        "component_size": [width, height]
+        "component_size": [width, height],
     }

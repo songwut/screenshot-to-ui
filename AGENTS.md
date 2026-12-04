@@ -46,6 +46,7 @@ Load the relevant instructions before each task:
 - Decomposition: prompts/analysis/decomposition.md
 - SVG generation: prompts/generation/component-generation.md
 - Visual QA: prompts/quality/visual-review.md
+- Design system QA: prompts/quality/design-system-review.md
 - Icon generation: prompts/generation/icon-generation.md
 - Repair: prompts/quality/targeted-repair.md
 
@@ -56,6 +57,20 @@ Load only references relevant to the current task.
 Every new project must follow the canonical structure defined in docs/project-structure.md.
 
 Do not invent alternative folder names or save generated artifacts outside the assigned project directory.
+
+## Manifest
+
+- `src/screenshot_to_ui/core/manifest.py` is the code that creates, reads, validates and writes manifests.
+- `schemas/manifest.schema.json` is the data contract.
+- `projects/{id}/manifest.json` is one project's state and is the source of truth.
+- Only Python updates the manifest. LLM tasks never write it directly.
+- The analysis mode is persisted by `screenshot-ui set-mode`; do not proceed to decomposition until `mode_confirmed` is true.
+- A mode may be preselected before the run with `screenshot-ui new ... --mode exact|design|hybrid` or with `analysis_mode` in `config/app.yaml`. Without a preset, analysis runs first and the pipeline asks the user.
+- `prompts/system/analysis-modes.md` is the single source of truth for mode behaviour; task prompts refer to it, and the loader injects it.
+
+## Prompt Loading
+
+A file path inside a prompt does not load anything. `screenshot_to_ui.engines.prompts.build_prompt` must resolve every reference and inject its actual text, de-duplicated, and record a content hash. It resolves both references passed by the caller and `prompts/...md` paths written inside the prompt text, recursively.
 
 ## Data Contracts
 

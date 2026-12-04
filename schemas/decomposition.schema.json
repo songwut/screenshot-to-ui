@@ -1,38 +1,65 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Decomposition",
-  "description": "Component decomposition plan: how the screenshot is split into reusable components.",
+  "title": "Component Decomposition",
+  "description": "Component hierarchy with source geometry, kept separate from normalized proposals.",
   "type": "object",
   "required": ["components"],
   "properties": {
+    "analysis_mode": {
+      "type": "string",
+      "enum": ["EXACT", "DESIGN", "HYBRID"]
+    },
     "components": {
       "type": "array",
-      "description": "List of decomposed components.",
       "items": {
         "type": "object",
-        "required": ["component_id", "type", "bounds", "parent_id"],
+        "required": [
+          "id",
+          "name",
+          "type",
+          "source_layout_bounds",
+          "source_visual_bounds",
+          "source_crop_bounds",
+          "parent_id",
+          "children",
+          "z_index",
+          "dependencies",
+          "needs_context",
+          "generation_method",
+          "confidence"
+        ],
         "properties": {
-          "component_id": { "type": "string" },
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string" },
           "type": { "type": "string" },
-          "bounds": {
-            "type": "object",
-            "required": ["x", "y", "width", "height"],
-            "properties": {
-              "x": { "type": "number" },
-              "y": { "type": "number" },
-              "width": { "type": "number" },
-              "height": { "type": "number" }
-            }
+          "parent_id": { "type": ["string", "null"] },
+          "children": { "type": "array", "items": { "type": "string" } },
+          "source_layout_bounds": { "$ref": "#/definitions/bounds" },
+          "source_visual_bounds": { "$ref": "#/definitions/bounds" },
+          "source_crop_bounds": { "$ref": "#/definitions/bounds" },
+          "normalized_layout_bounds": {
+            "type": ["array", "null"],
+            "items": { "type": "number" }
           },
-          "parent_id": { "type": "string" },
-          "dependencies": {
-            "type": "array",
-            "items": { "type": "string" }
+          "normalized_visual_bounds": {
+            "type": ["array", "null"],
+            "items": { "type": "number" }
           },
-          "reuse_target": { "type": "string" },
-          "generation_status": { "type": "string" }
+          "z_index": { "type": "integer" },
+          "dependencies": { "type": "array", "items": { "type": "string" } },
+          "needs_context": { "type": "boolean" },
+          "generation_method": { "type": "string" },
+          "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
         }
       }
+    }
+  },
+  "definitions": {
+    "bounds": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 4,
+      "maxItems": 4
     }
   }
 }

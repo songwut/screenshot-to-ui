@@ -1,7 +1,12 @@
 from pathlib import Path
 
 
-def render_svg(svg_path: Path, output_path: Path, width: int | None = None, height: int | None = None):
+def render_svg(
+    svg_path: Path,
+    output_path: Path,
+    width: int | None = None,
+    height: int | None = None,
+):
     try:
         import resvg_py
     except ImportError as exc:

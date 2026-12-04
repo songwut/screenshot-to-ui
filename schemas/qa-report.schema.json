@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "QA Report",
+  "description": "Visual fidelity and design system QA results, reported separately.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "analysis_mode",
+    "visual_fidelity",
+    "design_system",
+    "recommendations",
+    "approved"
+  ],
+  "properties": {
+    "analysis_mode": {
+      "type": "string",
+      "enum": ["EXACT", "DESIGN", "HYBRID"]
+    },
+    "visual_fidelity": {
+      "type": "object",
+      "required": ["status", "score", "issues"],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "warning", "fail"] },
+        "score": { "type": "number", "minimum": 0, "maximum": 1 },
+        "issues": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "design_system": {
+      "type": "object",
+      "required": ["status", "issues"],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "warning", "fail"] },
+        "issues": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "recommendations": { "type": "array", "items": { "type": "string" } },
+    "approved": { "type": "boolean" }
+  }
+}

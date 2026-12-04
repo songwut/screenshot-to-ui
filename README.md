@@ -1,6 +1,12 @@
 # Screenshot-to-UI
 
-Local-first, component-based screenshot reconstruction scaffold.
+Local-first, component-based screenshot reconstruction pipeline. A screenshot
+is analyzed and decomposed into independent components, each component becomes
+an editable SVG in its own local coordinates, and Python assembles the
+validated components back into a full screen.
+
+Python owns geometry, file layout, validation and assembly. The LLM only does
+visual analysis and SVG generation, so results stay structured and repeatable.
 
 ## Requirements
 - macOS Apple Silicon or Linux
@@ -23,12 +29,54 @@ uv run screenshot-ui new dashboard-001 --input /path/to/reference.png
 Run stages individually:
 ```bash
 uv run screenshot-ui analyze dashboard-001
+uv run screenshot-ui set-mode dashboard-001 --mode hybrid
+uv run screenshot-ui tokens dashboard-001
 uv run screenshot-ui decompose dashboard-001
 uv run screenshot-ui crop dashboard-001
+uv run screenshot-ui validate dashboard-001
+uv run screenshot-ui preview dashboard-001
+uv run screenshot-ui assemble dashboard-001
 uv run screenshot-ui status dashboard-001
 ```
 
-The scaffold deliberately stops before pretending that unimplemented LLM stages work. `analyze` and `decompose` call the configured model; generation, assembly and visual QA are staged for implementation and report clear blockers until enabled.
+## Status
+
+Implemented:
+
+| Area | What works |
+|---|---|
+| Project | `new`, canonical folders, source copied and preserved, `status` |
+| Manifest | Validated against schema on every write, atomic writes, per-component stage/status/priority/files/deps, computed progress |
+| Config | `config/*.yaml` with defaults, mode preset via `analysis_mode` or `--mode` |
+| Prompts | Loader injects referenced Markdown recursively, dedupes, returns a content hash |
+| Analysis | `analyze`, `set-mode`, `decompose` call the configured LLM and validate output against JSON schemas |
+| Crop | Component crops with padding, context crops, crop metadata, decomposition preview |
+| SVG QA | Structural validation, `preview.png` per valid component |
+| Assembly | Layered `output/assembled.svg` + rendered `output/preview.png` behind a validation gate |
+
+Still scaffolded (clear blockers until implemented): `tokens`, `build` (LLM SVG
+generation), `qa`, `export`.
+
+Two rules are enforced today:
+
+- Analysis mode must be confirmed before `decompose` or `crop`; the CLI never
+  lets the LLM choose it.
+- Assembly is blocked by one missing, invalid or wrong-size component, or a
+  missing dependency, and leaves no stale `assembled.svg` / `preview.png`.
+
+To preselect a mode before analysis, pass `--mode exact|design|hybrid` to `new`
+or set `analysis_mode` in `config/app.yaml`. See
+`prompts/system/analysis-modes.md` for what each mode means.
+
+## Project structure
+
+Every project is created under `projects/{project-id}/` with `manifest.json`,
+`source/`, `analysis/`, `components/{id}/`, `qa/`, `previews/`, `output/` and
+`logs/`. The full contract is in `docs/project-structure.md`.
+
+Each component gets `component.json`, `source.png`, optional `context.png`, and
+after generation `component.svg` plus `preview.png`. Screen placement always
+comes from `source_layout_bounds` in the manifest and component metadata.
 
 ## Design rules
 - Screenshot pixel geometry is authoritative; no grid snapping.
@@ -37,6 +85,16 @@ The scaffold deliberately stops before pretending that unimplemented LLM stages 
 - Validate before assembly.
 - Keep each component independently versioned.
 - Use one worker by default; benchmark before increasing concurrency.
+
+## Development
+```bash
+uv sync --extra dev
+uv run ruff check src tests
+uv run pytest -q
+```
+Tests cover project creation, manifest roundtrip and progress, prompt loading
+and contracts, schema validation, cropping, component previews and assembly
+gating.
 
 ## Skill
 `skills/universal-svg-ui-architect/SKILL.md` is a bundled project-local starter skill based on the user's existing Universal SVG UI Architect direction. Merge or replace it with the latest canonical repository version before production use.

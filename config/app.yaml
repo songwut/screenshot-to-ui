@@ -2,3 +2,13 @@ projects_dir: projects
 default_crop_padding: 8
 default_worker_count: 1
 default_export_scales: [1, 2, 3]
+
+# Set to EXACT, DESIGN or HYBRID to preselect and confirm the mode for new
+# projects. Leave null to require explicit user confirmation after analysis.
+analysis_mode: null
+# Recommended mode shown to the user when no mode is preset.
+default_analysis_mode: HYBRID
+
+design_system:
+  grid_unit: 8
+  spacing_scale: [4, 8, 12, 16, 24, 32, 40, 48, 64]

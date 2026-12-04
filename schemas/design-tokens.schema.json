@@ -1,68 +1,50 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Design Tokens",
-  "description": "Extracted design tokens: colors, typography, spacing, grid system, shadows.",
+  "description": "Source design tokens preserved verbatim plus separate normalized proposals.",
   "type": "object",
-  "required": ["colors", "typography", "spacing"],
+  "additionalProperties": false,
+  "required": [
+    "analysis_mode",
+    "source_tokens",
+    "normalized_tokens",
+    "deviations",
+    "confidence",
+    "uncertainties"
+  ],
   "properties": {
-    "colors": {
+    "analysis_mode": {
+      "type": "string",
+      "enum": ["EXACT", "DESIGN", "HYBRID"]
+    },
+    "source_tokens": { "$ref": "#/definitions/tokenGroup" },
+    "normalized_tokens": { "$ref": "#/definitions/tokenGroup" },
+    "deviations": {
       "type": "array",
-      "description": "Extracted color palette.",
       "items": {
         "type": "object",
-        "required": ["name", "value"],
+        "required": ["token", "source_value", "normalized_value"],
         "properties": {
-          "name": { "type": "string" },
-          "value": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
-          "usage": { "type": "string" }
+          "token": { "type": "string" },
+          "source_value": {},
+          "normalized_value": {},
+          "reason": { "type": "string" }
         }
       }
     },
-    "typography": {
-      "type": "array",
-      "description": "Extracted typography tokens.",
-      "items": {
-        "type": "object",
-        "required": ["name", "font_family"],
-        "properties": {
-          "name": { "type": "string" },
-          "font_family": { "type": "string" },
-          "font_size": { "type": "number" },
-          "font_weight": { "type": "string" },
-          "line_height": { "type": "number" }
-        }
-      }
-    },
-    "spacing": {
-      "type": "array",
-      "description": "Extracted spacing values.",
-      "items": {
-        "type": "object",
-        "required": ["name", "value"],
-        "properties": {
-          "name": { "type": "string" },
-          "value": { "type": "number" }
-        }
-      }
-    },
-    "grid_system": {
+    "confidence": { "type": "object" },
+    "uncertainties": { "type": "array", "items": { "type": "string" } }
+  },
+  "definitions": {
+    "tokenGroup": {
       "type": "object",
+      "required": ["colors", "typography", "spacing", "radii", "shadows"],
       "properties": {
-        "column_count": { "type": "integer" },
-        "column_width": { "type": "number" },
-        "gutter_width": { "type": "number" },
-        "margin": { "type": "number" }
-      }
-    },
-    "shadows": {
-      "type": "array",
-      "description": "Extracted shadow styles.",
-      "items": {
-        "type": "object",
-        "properties": {
-          "name": { "type": "string" },
-          "value": { "type": "string" }
-        }
+        "colors": { "type": "object" },
+        "typography": { "type": "object" },
+        "spacing": { "type": "object" },
+        "radii": { "type": "object" },
+        "shadows": { "type": "object" }
       }
     }
   }

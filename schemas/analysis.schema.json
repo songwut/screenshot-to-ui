@@ -1,11 +1,19 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Screenshot Analysis",
-  "description": "Full screenshot analysis: layout regions, UI elements, spatial relationships.",
+  "description": "Full screenshot analysis: canvas, layout regions, typography, colors and uncertainties.",
   "type": "object",
-  "required": ["image_dimensions", "layout_regions", "ui_elements"],
+  "required": [
+    "canvas",
+    "layout_type",
+    "regions",
+    "typography",
+    "colors",
+    "observations",
+    "uncertainties"
+  ],
   "properties": {
-    "image_dimensions": {
+    "canvas": {
       "type": "object",
       "required": ["width", "height"],
       "properties": {
@@ -13,51 +21,33 @@
         "height": { "type": "integer", "minimum": 1 }
       }
     },
-    "layout_regions": {
+    "layout_type": { "type": "string" },
+    "background": { "type": "string" },
+    "regions": {
       "type": "array",
-      "description": "Detected layout regions with bounds.",
       "items": {
         "type": "object",
-        "required": ["id", "type", "bounds"],
+        "required": ["id", "type", "layout_bounds"],
         "properties": {
           "id": { "type": "string" },
           "type": { "type": "string" },
-          "bounds": {
-            "type": "object",
-            "required": ["x", "y", "width", "height"],
-            "properties": {
-              "x": { "type": "number" },
-              "y": { "type": "number" },
-              "width": { "type": "number" },
-              "height": { "type": "number" }
-            }
-          }
+          "layout_bounds": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 4
+          },
+          "visual_bounds": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 4
+          },
+          "description": { "type": "string" }
         }
       }
     },
-    "ui_elements": {
-      "type": "array",
-      "description": "Detected UI elements.",
-      "items": {
-        "type": "object",
-        "required": ["id", "type", "bounds"],
-        "properties": {
-          "id": { "type": "string" },
-          "type": { "type": "string" },
-          "bounds": {
-            "type": "object",
-            "required": ["x", "y", "width", "height"],
-            "properties": {
-              "x": { "type": "number" },
-              "y": { "type": "number" },
-              "width": { "type": "number" },
-              "height": { "type": "number" }
-            }
-          },
-          "label": { "type": "string" },
-          "confidence": { "type": "number" }
-        }
-      }
-    }
+    "typography": { "type": "array", "items": { "type": "object" } },
+    "colors": { "type": "array", "items": { "type": "object" } },
+    "observations": { "type": "array", "items": { "type": "string" } },
+    "uncertainties": { "type": "array", "items": { "type": "string" } }
   }
 }

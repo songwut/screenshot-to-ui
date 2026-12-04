@@ -1,4 +1,5 @@
 from PIL import Image
+
 from screenshot_to_ui.imaging.cropper import crop_component
 
 

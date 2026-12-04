@@ -23,6 +23,8 @@ Identify:
 
 ## Analysis Mode Selection
 
+Mode definitions and global rules: `prompts/system/analysis-modes.md`.
+
 After completing initial analysis, ask the user to select a mode BEFORE component decomposition or generation.
 
 Available modes:

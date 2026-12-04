@@ -21,7 +21,8 @@ Do not redefine or override mode rules here.
 ## Geometry
 
 - Local origin is (0,0).
-- viewBox matches assigned component dimensions.
+- viewBox must exactly match the assigned component width and height.
+- Do not include the component's screen-level x/y position; screen placement belongs to the assembly engine.
 - Do not use padded crop dimensions as the component viewBox.
 - Preserve measured proportions and pixel geometry in EXACT and HYBRID.
 - DESIGN uses normalized geometry when supplied.
@@ -38,6 +39,9 @@ Do not redefine or override mode rules here.
 - No foreignObject, scripts, event handlers or external dependencies.
 - Do not embed the screenshot.
 - Preserve required catalog IDs.
+- Do not duplicate elements that belong to a parent or sibling component.
+- Do not add backgrounds, margins or padding that are not visible in the crop.
+- Reconstruct only the assigned component; never generate the whole screen.
 
 ## Text
 

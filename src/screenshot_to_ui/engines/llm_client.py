@@ -1,6 +1,7 @@
 import base64
 import os
 from pathlib import Path
+
 import httpx
 from dotenv import load_dotenv
 
@@ -20,10 +21,12 @@ class LLMClient:
             suffix = image.suffix.lower()
             mime = "image/jpeg" if suffix in {".jpg", ".jpeg"} else "image/png"
             encoded = base64.b64encode(image.read_bytes()).decode("ascii")
-            content.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:{mime};base64,{encoded}"}
-            })
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{mime};base64,{encoded}"},
+                }
+            )
 
         response = httpx.post(
             f"{self.base_url}/chat/completions",
@@ -31,9 +34,9 @@ class LLMClient:
             json={
                 "model": self.model,
                 "messages": [{"role": "user", "content": content}],
-                "temperature": 0
+                "temperature": 0,
             },
-            timeout=self.timeout
+            timeout=self.timeout,
         )
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"]

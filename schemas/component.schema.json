@@ -1,0 +1,99 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Component Manifest",
+  "description": "Per-component metadata, source geometry, files and generation status.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "type",
+    "source_layout_bounds",
+    "source_visual_bounds",
+    "source_crop_bounds",
+    "parent_id",
+    "z_index",
+    "dependencies",
+    "needs_context",
+    "generation_method",
+    "status",
+    "files"
+  ],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "name": { "type": "string" },
+    "type": { "type": "string" },
+    "parent_id": { "type": ["string", "null"] },
+    "source_layout_bounds": { "$ref": "#/definitions/bounds" },
+    "source_visual_bounds": { "$ref": "#/definitions/bounds" },
+    "source_crop_bounds": { "$ref": "#/definitions/bounds" },
+    "normalized_layout_bounds": {
+      "type": ["array", "null"],
+      "items": { "type": "number" }
+    },
+    "normalized_visual_bounds": {
+      "type": ["array", "null"],
+      "items": { "type": "number" }
+    },
+    "z_index": { "type": "integer" },
+    "dependencies": { "type": "array", "items": { "type": "string" } },
+    "needs_context": { "type": "boolean" },
+    "generation_method": { "type": "string" },
+    "mode_override": {
+      "type": ["string", "null"],
+      "enum": ["EXACT", "DESIGN", "HYBRID", null]
+    },
+    "status": { "type": "string" },
+    "files": {
+      "type": "object",
+      "properties": {
+        "source": { "type": "string" },
+        "context": { "type": ["string", "null"] },
+        "svg": { "type": ["string", "null"] },
+        "preview": { "type": ["string", "null"] }
+      }
+    },
+    "crop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_origin",
+        "component_origin_in_crop",
+        "crop_width",
+        "crop_height",
+        "padding"
+      ],
+      "properties": {
+        "source_origin": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "component_origin_in_crop": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "crop_width": { "type": "integer", "minimum": 1 },
+        "crop_height": { "type": "integer", "minimum": 1 },
+        "component_size": {
+          "type": "array",
+          "items": { "type": "integer" },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "padding": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "definitions": {
+    "bounds": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 4,
+      "maxItems": 4
+    }
+  }
+}

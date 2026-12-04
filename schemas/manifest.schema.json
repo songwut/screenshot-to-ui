@@ -1,46 +1,124 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Project Manifest",
-  "description": "Project metadata, analysis mode, source image reference, and pipeline status.",
+  "description": "Source of truth for a single project's configuration, analysis mode and pipeline state.",
   "type": "object",
-  "required": ["project_id", "analysis_mode", "source_image", "pipeline_status"],
+  "additionalProperties": false,
+  "required": [
+    "project_id",
+    "project_name",
+    "version",
+    "status",
+    "analysis_mode",
+    "mode_confirmed",
+    "source",
+    "design_system",
+    "pipeline",
+    "components",
+    "progress",
+    "created_at",
+    "updated_at"
+  ],
   "properties": {
-    "project_id": {
-      "type": "string",
-      "description": "Unique project identifier."
-    },
+    "project_id": { "type": "string", "minLength": 1 },
+    "project_name": { "type": "string" },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "status": { "type": "string" },
     "analysis_mode": {
-      "type": "string",
-      "enum": ["EXACT", "DESIGN", "HYBRID"],
-      "description": "Selected analysis mode."
+      "type": ["string", "null"],
+      "enum": ["EXACT", "DESIGN", "HYBRID", null]
     },
-    "source_image": {
-      "type": "string",
-      "description": "Path to the original source screenshot."
+    "mode_confirmed": { "type": "boolean" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filename", "width", "height"],
+      "properties": {
+        "filename": { "type": "string", "minLength": 1 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      }
     },
-    "pipeline_status": {
-      "type": "string",
-      "description": "Current pipeline stage status."
+    "design_system": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grid_unit", "spacing_scale"],
+      "properties": {
+        "grid_unit": { "type": "integer", "minimum": 1 },
+        "spacing_scale": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        }
+      }
     },
-    "created_at": {
-      "type": "string",
-      "format": "date-time",
-      "description": "Project creation timestamp."
-    },
-    "updated_at": {
-      "type": "string",
-      "format": "date-time",
-      "description": "Last update timestamp."
+    "pipeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["current_stage", "completed_stages", "failed_stages"],
+      "properties": {
+        "current_stage": { "type": "string" },
+        "completed_stages": { "type": "array", "items": { "type": "string" } },
+        "failed_stages": { "type": "array", "items": { "type": "string" } }
+      }
     },
     "components": {
       "type": "array",
       "items": {
         "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "version", "status"],
         "properties": {
-          "component_id": { "type": "string" },
-          "status": { "type": "string" }
+          "id": { "type": "string", "minLength": 1 },
+          "version": { "type": "integer", "minimum": 1 },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "in_progress",
+              "completed",
+              "failed",
+              "needs_revision"
+            ]
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "analyzing",
+              "cropping",
+              "cropped",
+              "generating",
+              "validating",
+              "qa_review",
+              "completed",
+              "failed",
+              "needs_revision"
+            ]
+          },
+          "priority": { "type": "integer", "minimum": 0 },
+          "files": { "type": "array", "items": { "type": "string" } },
+          "depends_on": { "type": "array", "items": { "type": "string" } }
         }
       }
+    },
+    "progress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total", "completed", "failed", "pending"],
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "completed": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "pending": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "created_at": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "updated_at": {
+      "type": ["string", "null"],
+      "format": "date-time"
     }
   }
 }
