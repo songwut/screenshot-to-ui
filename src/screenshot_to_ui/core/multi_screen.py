@@ -360,7 +360,107 @@ def _detect_screen_candidates(
 
     # Sort candidates by area (largest first).
     candidates.sort(key=lambda pts: cv2.contourArea(pts), reverse=True)
+
+    # Non-maximum suppression: merge overlapping detections.
+    candidates = _nms_polygons(candidates, iou_threshold=0.3)
+
     return candidates
+
+
+def _nms_polygons(
+    polygons: list[np.ndarray], iou_threshold: float = 0.15
+) -> list[np.ndarray]:
+    """Remove overlapping polygons by IoU, then cluster by center distance.
+
+    First pass: remove duplicates by bounding-box IoU.
+    Second pass: cluster remaining polygons by center proximity and
+    keep the largest (highest area) in each cluster.
+
+    Parameters
+    ----------
+    polygons : list[np.ndarray]
+        Sorted by area (largest first).
+    iou_threshold : float
+        Maximum allowed IoU to consider two polygons as duplicates.
+
+    Returns
+    -------
+    list[np.ndarray]
+        Non-overlapping polygons, still sorted by area.
+    """
+    if not polygons:
+        return []
+
+    # Pass 1: IoU-based dedup.
+    deduped: list[np.ndarray] = [polygons[0]]
+
+    for candidate in polygons[1:]:
+        is_duplicate = False
+        for kept in deduped:
+            iou = _polygon_iou(candidate, kept)
+            if iou > iou_threshold:
+                is_duplicate = True
+                break
+        if not is_duplicate:
+            deduped.append(candidate)
+
+    # Pass 2: Center-distance clustering (merge nearby centers).
+    CLUSTER_RADIUS = 200  # pixels
+
+    clusters: list[list[np.ndarray]] = [deduped[:1]]
+
+    for candidate in deduped[1:]:
+        center_x, center_y = candidate[:, 0].mean(), candidate[:, 1].mean()
+        assigned = False
+        for cluster in clusters:
+            cluster_center_x = cluster[0][:, 0].mean()
+            cluster_center_y = cluster[0][:, 1].mean()
+            dist = np.sqrt(
+                (center_x - cluster_center_x) ** 2
+                + (center_y - cluster_center_y) ** 2
+            )
+            if dist < CLUSTER_RADIUS:
+                # Keep the one with larger area.
+                if cv2.contourArea(candidate) > cv2.contourArea(cluster[0]):
+                    cluster[0] = candidate
+                assigned = True
+                break
+        if not assigned:
+            clusters.append([candidate])
+
+    return [cluster[0] for cluster in clusters]
+
+
+def _polygon_iou(a: np.ndarray, b: np.ndarray) -> float:
+    """Compute IoU between two quadrilaterals using bounding boxes.
+
+    A fast approximation: intersection of bounding boxes divided by
+    union of bounding boxes. Good enough for NMS filtering.
+    """
+    # Bounding boxes.
+    xs_a, ys_a = a[:, 0].min(), a[:, 1].min()
+    xe_a, ye_a = a[:, 0].max(), a[:, 1].max()
+    xs_b, ys_b = b[:, 0].min(), b[:, 1].min()
+    xe_b, ye_b = b[:, 0].max(), b[:, 1].max()
+
+    # Intersection box.
+    ix1 = max(xs_a, xs_b)
+    iy1 = max(ys_a, ys_b)
+    ix2 = min(xe_a, xe_b)
+    iy2 = min(ye_a, ye_b)
+
+    inter_w = max(0.0, ix2 - ix1)
+    inter_h = max(0.0, iy2 - iy1)
+    inter_area = inter_w * inter_h
+
+    area_a = (xe_a - xs_a) * (ye_a - ys_a)
+    area_b = (xe_b - xs_b) * (ye_b - ys_b)
+
+    if area_a == 0 or area_b == 0:
+        return 0.0
+
+    union_area = area_a + area_b - inter_area
+    return inter_area / union_area if union_area > 0 else 0.0
 
 
 def _sort_polygon_points(points: np.ndarray) -> np.ndarray:

@@ -223,6 +223,28 @@ class TestDetectScreens:
             if screen.extracted:
                 assert (tmp_path / "screens" / screen.screen_id).is_dir()
 
+    def test_tilted_multi_screen(self, tmp_path):
+        """Tilted multi-screen image detects 3 screens with rotation data."""
+        source = Path("tests/input/multi-screen-tilted.png")
+        if not source.exists():
+            pytest.skip("multi-screen-tilted.png not found")
+
+        result = detect_screens(
+            source, tmp_path, min_screen_area_ratio=0.03
+        )
+        assert result.screen_count == 3
+
+        # At least 2 screens should extract successfully.
+        extracted = [s for s in result.screens if s.extracted]
+        assert len(extracted) >= 2
+
+        # Rotation data should be available for tilted screens.
+        for screen in result.screens:
+            assert "rotation" in dir(screen) or hasattr(screen, "rotation_estimate")
+            # Normal screen: ~0° rotation
+            # Tilted screens: non-zero rotation (angle of bounding box edges)
+            assert screen.rotation_estimate is not None
+
         # Verify file outputs exist for successfully extracted screens.
         for screen in result.screens:
             if screen.extracted:
