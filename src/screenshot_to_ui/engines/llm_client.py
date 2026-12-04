@@ -86,7 +86,7 @@ class LLMClient:
             f"{self.base_url}/chat/completions",
             headers=self._headers(),
             json=payload,
-            timeout=self.timeout,
+            timeout=self.timeout * 2,
         )
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"]

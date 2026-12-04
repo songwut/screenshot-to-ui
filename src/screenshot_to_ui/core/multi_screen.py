@@ -321,77 +321,117 @@ def _detect_screen_candidates(
     image: np.ndarray,
     min_area_ratio: float = 0.03,
 ) -> list[np.ndarray]:
-    """Find polygon candidates for screens using OpenCV.
+    """Find polygon candidates for screens using multi-method fusion.
 
-    Uses edge detection, contour analysis, and quadrilateral detection.
+    Uses three complementary detection methods:
+    1. Adaptive threshold (local contrast — good for tilted screens)
+    2. Color distance from background (decorative vs screen)
+    3. Canny edge detection (hard edges)
+
     Returns a list of (4, 2) point arrays ordered
     (top_left, top_right, bottom_right, bottom_left).
     """
     gray = cv2.cvtColor(image, cv2.COLOR_RGBA2GRAY)
-
-    # Step 1: Edge detection with Canny.
-    edges = cv2.Canny(gray, 50, 150, apertureSize=3)
-
-    # Step 2: Find contours.
-    contours, _ = cv2.findContours(
-        edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE
-    )
-
-    candidates: list[np.ndarray] = []
     image_h, image_w = gray.shape
     total_area = image_h * image_w
 
+    all_candidates: list[tuple[str, float, np.ndarray]] = []
+
+    # Method 1: Adaptive threshold (local contrast).
+    adaptive = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV, 51, 10,
+    )
+    contours, _ = cv2.findContours(
+        adaptive, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE,
+    )
     for contour in contours:
         area = cv2.contourArea(contour)
         area_ratio = area / total_area
-        # Skip very small or very large (full image) contours.
         if area < 1000 or area_ratio > 0.9:
             continue
-
-        # Approximate to a polygon.
         epsilon = 0.02 * cv2.arcLength(contour, True)
         approx = cv2.approxPolyDP(contour, epsilon, True)
-
         if len(approx) == 4 and area_ratio >= min_area_ratio:
-            # Sort vertices: top-left, top-right, bottom-right, bottom-left.
             points = approx.reshape(4, 2).astype(np.float32)
-            sorted_points = _sort_polygon_points(points)
-            candidates.append(sorted_points)
+            all_candidates.append(
+                ("adaptive", area_ratio, _sort_polygon_points(points)),
+            )
 
-    # Sort candidates by area (largest first).
-    candidates.sort(key=lambda pts: cv2.contourArea(pts), reverse=True)
+    # Method 2: Color distance from background corners.
+    corner_samples = [
+        (0, 0), (image_w - 1, 0), (0, image_h - 1), (image_w - 1, image_h - 1),
+    ]
+    corner_colors = np.array(
+        [image[y, x, :3] for x, y in corner_samples], dtype=float,
+    )
+    bg_color = np.median(corner_colors, axis=0)
+    color_dist = np.sqrt(
+        ((image[:, :, :3].astype(float) - bg_color) ** 2).sum(axis=2),
+    )
+    color_dist = (color_dist / color_dist.max() * 255).astype(np.uint8)
+    _, screen_mask = cv2.threshold(
+        color_dist, 80, 255, cv2.THRESH_BINARY,
+    )
+    contours, _ = cv2.findContours(
+        screen_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE,
+    )
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        area_ratio = area / total_area
+        if area < 1000 or area_ratio > 0.9:
+            continue
+        epsilon = 0.02 * cv2.arcLength(contour, True)
+        approx = cv2.approxPolyDP(contour, epsilon, True)
+        if len(approx) == 4:
+            points = approx.reshape(4, 2).astype(np.float32)
+            all_candidates.append(
+                ("color", area_ratio, _sort_polygon_points(points)),
+            )
 
-    # Non-maximum suppression: merge overlapping detections.
-    candidates = _nms_polygons(candidates, iou_threshold=0.3)
+    # Method 3: Canny edge detection (hard edges).
+    edges = cv2.Canny(gray, 50, 150, apertureSize=3)
+    contours, _ = cv2.findContours(
+        edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE,
+    )
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        area_ratio = area / total_area
+        if area < 1000 or area_ratio > 0.9:
+            continue
+        epsilon = 0.02 * cv2.arcLength(contour, True)
+        approx = cv2.approxPolyDP(contour, epsilon, True)
+        if len(approx) == 4 and area_ratio >= min_area_ratio:
+            points = approx.reshape(4, 2).astype(np.float32)
+            all_candidates.append(
+                ("canny", area_ratio, _sort_polygon_points(points)),
+            )
 
-    return candidates
+    # Sort by area (largest first).
+    all_candidates.sort(key=lambda x: x[1], reverse=True)
+
+    # IoU-based dedup (threshold 0.3).
+    deduped = _nms_polygons_by_iou(
+        [pts for _, _, pts in all_candidates], iou_threshold=0.3,
+    )
+
+    # Distance-based clustering (50px): merge polygons with nearby centers.
+    deduped = _cluster_by_center(deduped, max_distance=50)
+
+    return deduped
 
 
-def _nms_polygons(
-    polygons: list[np.ndarray], iou_threshold: float = 0.15
+def _nms_polygons_by_iou(
+    polygons: list[np.ndarray], iou_threshold: float = 0.3,
 ) -> list[np.ndarray]:
-    """Remove overlapping polygons by IoU, then cluster by center distance.
+    """Remove overlapping polygons by bounding-box IoU.
 
-    First pass: remove duplicates by bounding-box IoU.
-    Second pass: cluster remaining polygons by center proximity and
-    keep the largest (highest area) in each cluster.
-
-    Parameters
-    ----------
-    polygons : list[np.ndarray]
-        Sorted by area (largest first).
-    iou_threshold : float
-        Maximum allowed IoU to consider two polygons as duplicates.
-
-    Returns
-    -------
-    list[np.ndarray]
-        Non-overlapping polygons, still sorted by area.
+    Keeps the largest (highest area) in each group; removes duplicates
+    whose IoU with a kept polygon exceeds the threshold.
     """
     if not polygons:
         return []
 
-    # Pass 1: IoU-based dedup.
     deduped: list[np.ndarray] = [polygons[0]]
 
     for candidate in polygons[1:]:
@@ -404,12 +444,33 @@ def _nms_polygons(
         if not is_duplicate:
             deduped.append(candidate)
 
-    # Pass 2: Center-distance clustering (merge nearby centers).
-    CLUSTER_RADIUS = 200  # pixels
+    return deduped
 
-    clusters: list[list[np.ndarray]] = [deduped[:1]]
 
-    for candidate in deduped[1:]:
+def _cluster_by_center(
+    polygons: list[np.ndarray], max_distance: float = 50,
+) -> list[np.ndarray]:
+    """Cluster polygons by center proximity and keep the largest.
+
+    Parameters
+    ----------
+    polygons : list[np.ndarray]
+        Polygons sorted by area (largest first).
+    max_distance : float
+        Maximum center-to-center distance (pixels) to consider
+        two polygons as belonging to the same cluster.
+
+    Returns
+    -------
+    list[np.ndarray]
+        One polygon per cluster (largest by area).
+    """
+    if not polygons:
+        return []
+
+    clusters: list[list[np.ndarray]] = [list(polygons[:1])]
+
+    for candidate in polygons[1:]:
         center_x, center_y = candidate[:, 0].mean(), candidate[:, 1].mean()
         assigned = False
         for cluster in clusters:
@@ -417,9 +478,9 @@ def _nms_polygons(
             cluster_center_y = cluster[0][:, 1].mean()
             dist = np.sqrt(
                 (center_x - cluster_center_x) ** 2
-                + (center_y - cluster_center_y) ** 2
+                + (center_y - cluster_center_y) ** 2,
             )
-            if dist < CLUSTER_RADIUS:
+            if dist < max_distance:
                 # Keep the one with larger area.
                 if cv2.contourArea(candidate) > cv2.contourArea(cluster[0]):
                     cluster[0] = candidate
@@ -556,7 +617,17 @@ def _extract_and_rectify_screen(
 
         return original_crop, rectified, True
 
-    except Exception:  # noqa: BLE001 — on failure, return unrectified crop.
+    except Exception as exc:  # noqa: BLE001 — on failure, return unrectified crop.
+        # Ensure the screen directory exists so the crop file is preserved.
+        crop_dir.mkdir(parents=True, exist_ok=True)
+        # Log the error for debugging (write to project logs).
+        error_log = crop_dir / "error.txt"
+        error_log.write_text(
+            f"Extraction failed for {screen_id}: {type(exc).__name__}: {exc}\n"
+            f"  polygon: {polygon.points.tolist()}\n"
+            f"  bbox: {polygon.bounding_box}\n"
+            f"  crop: x={x}, y={y}, w={w}, h={h}, shape={crop.shape}"
+        )
         return original_crop, rectified, False
 
 
@@ -620,7 +691,6 @@ def detect_screens(
             project_dir / "screens",
             f"screen_{i + 1:03d}",
         )
-
         # Determine screen type from aspect ratio.
         aspect = polygon.width / max(polygon.height, 1)
         if aspect < 0.6:
@@ -630,11 +700,15 @@ def detect_screens(
         else:
             screen_type = "desktop"
 
-        # Estimate confidence based on polygon regularity.
+        # Estimate confidence based on polygon regularity + area bonus.
         # More regular (closer to rectangle) = higher confidence.
         angles = _polygon_angles(pts)
         regularity = 1.0 - (sum(abs(a - 90.0) for a in angles) / 4.0)
-        detection_confidence = round(max(0.0, min(1.0, regularity * 0.8 + 0.2)), 3)
+        base_confidence = round(max(0.0, min(1.0, regularity * 0.8 + 0.2)), 3)
+
+        # Area-based bonus: larger screens are more likely real.
+        method_boost = min(area_ratio * 2.0, 0.5)  # Max 0.5 boost
+        detection_confidence = round(min(1.0, base_confidence + method_boost), 3)
 
         screen = ScreenInfo(
             screen_id=f"screen_{i + 1:03d}",
@@ -660,24 +734,20 @@ def detect_screens(
     # Sort by reading order (top-to-bottom, then left-to-right).
     screens.sort(key=lambda s: (s.center["y"], s.center["x"]))
 
-    # Re-number based on sorted order.
-    for i, screen in enumerate(screens):
-        screen.screen_order = i + 1
-        new_id = f"screen_{i + 1:03d}"
-        if screen.screen_id != new_id:
-            # Rename output directories.
-            old_dir = project_dir / "screens" / screen.screen_id
-            new_dir = project_dir / "screens" / new_id
-            if old_dir.exists():
-                if new_dir.exists():
-                    import shutil
+    # Re-number based on sorted order, skipping failed extractions.
+    # Only screens with actual extracted directories are kept.
+    # The extraction phase already created stable directory names
+    # (screen_001, screen_002, ...).  Do NOT rename directories on disk
+    # — simply update the in-memory `screen_order` to reflect reading
+    # order.  The `screen_id` stays as the extraction phase assigned it.
+    active: list[ScreenInfo] = [s for s in screens if s.extracted]
+    numbered: list[ScreenInfo] = []
 
-                    shutil.rmtree(new_dir)
-                old_dir.rename(new_dir)
-            # Update the screen ID to match the new directory.
-            screen.screen_id = new_id
-            # Refresh the extracted flag based on actual directory state.
-            screen.extracted = new_dir.exists()
+    for screen in active:
+        screen.screen_order = len(numbered) + 1
+        numbered.append(screen)
+
+    screens[:] = active
 
     # Refresh extraction status from actual file state.
     for screen in screens:

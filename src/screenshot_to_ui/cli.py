@@ -1230,6 +1230,82 @@ def preprocess(
 
     print(f"[green]Preprocessed:[/green] {result['output_path']}")
     print(f"[cyan]Transform:[/cyan] {result['transform_path']}")
+
+    return result
+
+
+@app.command()
+def detect(
+    input: Path = typer.Argument(  # noqa: B008
+        ...,
+        exists=True,
+        readable=True,
+        help="Path to the source image (PNG, JPG, WEBP) with multiple screens.",
+    ),
+    output: Path = typer.Option(  # noqa: B008
+        None,
+        "--output",
+        help="Project directory (creates/uses existing project).",
+    ),
+):
+    """Detect and extract individual screens from a composite image.
+
+    Finds screen boundaries using OpenCV edge detection, perspective-corrects
+    each screen, and produces a multi_screen_manifest.json.
+
+    Outputs:
+    - ``multi_screen_manifest.json`` — screen metadata for the project.
+    - ``screens/{screen_NNN}/original-crop.png`` — extracted screen crop.
+    - ``screens/{screen_NNN}/rectified.png`` — perspective-corrected screen.
+
+    Each extracted screen can then be processed through the full pipeline
+    (analyze → tokens → decompose → refine → crop → build → assemble) independently.
+    """
+    from screenshot_to_ui.core.multi_screen import (
+        MultiScreenManifest,
+        detect_screens,
+    )
+    from screenshot_to_ui.core.project import create_project
+
+    if output is None:
+        output = input.parent
+
+    # Ensure project exists.
+    project_path = Path(output)
+    if not (project_path / "manifest.json").is_file():
+        source_copy = project_path / "source" / "original.png"
+        source_copy.parent.mkdir(parents=True, exist_ok=True)
+        import shutil
+
+        shutil.copy2(input, source_copy)
+        create_project(
+            project_path.parent,
+            project_path.name,
+            source_copy,
+        )
+
+    result: MultiScreenManifest = detect_screens(
+        input, project_path, min_screen_area_ratio=0.03
+    )
+
+    print(f"[green]Detected {result.screen_count} screens:[/green]")
+    for s in result.screens:
+        status = "extracted" if s.extracted else "failed"
+        print(
+            f"  {s.screen_id}: {s.screen_type} "
+            f"(conf={s.detection_confidence:.3f}, "
+            f"rotation={s.rotation_estimate:.2f}°) "
+            f"[{status}]"
+        )
+        if s.extracted:
+            crop = project_path / "screens" / s.screen_id / "original-crop.png"
+            rect = project_path / "screens" / s.screen_id / "rectified.png"
+            print(
+                f"    Crop: {crop.exists()}, "
+                f"Rectified: {rect.exists()}"
+            )
+
+    return result
     t = result["transform"]
     print(f"  Scale: {t['scale']:.6f}")
     print(f"  Original: {t['original_width']}×{t['original_height']}")
