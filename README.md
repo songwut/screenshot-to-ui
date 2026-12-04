@@ -1,20 +1,22 @@
-# Screenshot-to-UI
+# Visual UI Understanding Engine
 
-Local-first, component-based screenshot reconstruction pipeline. A screenshot
-is analyzed and decomposed into independent components, each component becomes
-an editable SVG in its own local coordinates, and Python assembles the
-validated components back into a full screen.
+Local-first, component-based screenshot reconstruction pipeline. A screenshot is
+analyzed and decomposed into independent components, each component becomes an
+editable SVG in its own local coordinates, and Python assembles the validated
+components back into a full screen.
 
 Python owns geometry, file layout, validation and assembly. The LLM only does
 visual analysis and SVG generation, so results stay structured and repeatable.
 
 ## Requirements
+
 - macOS Apple Silicon or Linux
 - Python 3.11+
 - `uv`
 - A local OpenAI-compatible chat-completions server with image input support for visual tasks
 
 ## Quick start
+
 ```bash
 unzip screenshot-to-ui.zip
 cd screenshot-to-ui
@@ -27,10 +29,12 @@ uv run screenshot-ui new dashboard-001 --input /path/to/reference.png
 ```
 
 Run stages individually:
+
 ```bash
 uv run screenshot-ui analyze dashboard-001
 uv run screenshot-ui set-mode dashboard-001 --mode hybrid
 uv run screenshot-ui decompose dashboard-001
+uv run screenshot-ui refine dashboard-001 --force
 uv run screenshot-ui crop dashboard-001
 uv run screenshot-ui build dashboard-001
 uv run screenshot-ui assemble dashboard-001
@@ -52,7 +56,8 @@ Implemented:
 | Crop | Component crops with padding, context crops, crop metadata, decomposition preview |
 | Build | Per-component LLM SVG generation (local origin, viewBox = component size), one retry on validation failure, raster components skipped |
 | SVG QA | Structural validation, `preview.png` per valid component |
-| Assembly | Layered `output/assembled.svg` + rendered `output/preview.png` behind a validation gate |
+| Assembly | Layered `output/assembled.svg` + rendered `preview.png` behind a validation gate |
+| Geometry Refinement | OpenCV region detection, OCR (Tesseract / Apple Vision), deterministic pre-match, LLM reconciliation (ID-only), Python-bound geometry calculation, post-refinement validation |
 
 Still scaffolded (clear blockers until implemented): `tokens`, `qa`, `export`.
 
@@ -80,6 +85,7 @@ after generation `component.svg` plus `preview.png`. Screen placement always
 comes from `source_layout_bounds` in the manifest and component metadata.
 
 ## Design rules
+
 - Screenshot pixel geometry is authoritative; no grid snapping.
 - Component SVGs use local coordinates and their own `viewBox`.
 - Screen placement comes only from the manifest.
@@ -88,17 +94,22 @@ comes from `source_layout_bounds` in the manifest and component metadata.
 - Use one worker by default; benchmark before increasing concurrency.
 
 ## Development
+
 ```bash
 uv sync --extra dev
 uv run ruff check src tests
 uv run pytest -q
 ```
+
 Tests cover project creation, manifest roundtrip and progress, prompt loading
 and contracts, schema validation, cropping, component previews and assembly
-gating.
+gating, geometry calculation, deterministic matching, LLM reconciliation, and
+post-refinement validation.
 
 ## Skill
+
 `skills/universal-svg-ui-architect/SKILL.md` is a bundled project-local starter skill based on the user's existing Universal SVG UI Architect direction. Merge or replace it with the latest canonical repository version before production use.
 
 ## Security
+
 Never commit `.env`, API keys, private screenshots or generated customer assets.

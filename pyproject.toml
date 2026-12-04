@@ -1,7 +1,7 @@
 [project]
 name = "screenshot-to-ui"
-version = "0.1.0"
-description = "Local-first component-based screenshot reconstruction pipeline"
+version = "0.2.0"
+description = "Visual UI Understanding Engine — local-first component-based screenshot reconstruction pipeline"
 requires-python = ">=3.11"
 dependencies = [
   "pillow>=10",
@@ -12,11 +12,17 @@ dependencies = [
   "pyyaml>=6",
   "defusedxml>=0.7",
   "resvg-py>=0.2",
-  "rich>=13"
+  "rich>=13",
+  "opencv-python>=4.8",
+  "numpy>=1.24"
 ]
 
 [project.optional-dependencies]
-qa = ["opencv-python", "numpy", "scikit-image"]
+ocr = [
+  "pytesseract>=0.3",
+  "pyobjc-framework-Vision>=13",
+]
+qa = ["scikit-image"]
 dev = ["pytest", "ruff", "mypy"]
 
 [project.scripts]
