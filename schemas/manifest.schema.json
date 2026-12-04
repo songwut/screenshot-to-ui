@@ -112,6 +112,8 @@
         "pending": { "type": "integer", "minimum": 0 }
       }
     },
+    "screen_count": { "type": "integer", "minimum": 0 },
+    "screen_ids": { "type": "array", "items": { "type": "string" } },
     "created_at": {
       "type": ["string", "null"],
       "format": "date-time"

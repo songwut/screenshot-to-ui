@@ -52,6 +52,17 @@ uv run screenshot-ui preprocess screenshot.png --size 1024 --contrast 1.2
 uv run screenshot-ui preprocess screenshot.png --no-enhancement --no-upscale
 ```
 
+Detect and extract multiple screens from a composite image:
+
+```bash
+uv run screenshot-ui detect composite.png --output ./projects/multi-screen
+```
+
+The `detect` command finds individual screens, extracts and perspective-corrects
+each one, and produces a `multi_screen_manifest.json` that serves as the parent
+context. Each screen is processed through the same pipeline (analyze → tokens →
+decompose → refine → crop → build → assemble) independently.
+
 ## Status
 
 Implemented:
@@ -69,6 +80,7 @@ Implemented:
 | Assembly | Layered `output/assembled.svg` + rendered `preview.png` behind a validation gate |
 | Geometry Refinement | OpenCV region detection, OCR (Tesseract / Apple Vision), deterministic pre-match, LLM reconciliation (ID-only), Python-bound geometry calculation, post-refinement validation |
 | Image Preprocessing | 1024×1024 square canvas, white background, aspect-ratio scaling, centre-alignment, optional CLAHE enhancement (luminance-only), coordinate transform metadata, original file never modified |
+| Multi-Screen Detection | OpenCV edge detection, quadrilateral polygon extraction, perspective correction, reading-order sorting, per-screen extraction (original-crop.png + rectified.png), manifest orchestration |
 
 Still scaffolded (clear blockers until implemented): `tokens`, `qa`, `export`.
 

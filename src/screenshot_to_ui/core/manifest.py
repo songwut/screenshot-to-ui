@@ -123,6 +123,8 @@ class ProjectManifest(BaseModel):
     pipeline: PipelineState = Field(default_factory=PipelineState)
     components: list[ComponentRef] = Field(default_factory=list)
     progress: Progress = Field(default_factory=Progress)
+    screen_count: int = 0
+    screen_ids: list[str] = Field(default_factory=list)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
