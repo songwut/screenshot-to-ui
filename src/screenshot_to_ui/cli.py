@@ -7,6 +7,7 @@ import typer
 from PIL import Image
 from rich import print
 
+from screenshot_to_ui.cli_progress import get_progress_ui
 from screenshot_to_ui.config.loader import app_config, find_repo_root
 from screenshot_to_ui.core.decomposition import validate_decomposition_geometry
 from screenshot_to_ui.core.manifest import (
@@ -294,6 +295,9 @@ def analyze(name: str):
             + "\nReturn only the JSON document described by the task."
         ),
     )
+    ui = get_progress_ui()
+    ui.start("Screenshot-to-UI", name, total_components=0)
+    ui.update_stage("Analyzing screenshot")
     raw, errors = LLMClient().complete_structured(
         bundle.text,
         image=source,
@@ -303,6 +307,7 @@ def analyze(name: str):
     raw_path = project / "analysis" / "screenshot-analysis.raw.txt"
     raw_path.write_text(raw, encoding="utf-8")
     if errors:
+        ui.set_status(f"Error: {errors[0]}")
         log_stage(project, "analyze", "failed", errors=errors)
         raise typer.BadParameter(
             "Analysis output does not match analysis.schema.json:\n- "
@@ -314,6 +319,8 @@ def analyze(name: str):
     _write_json(output, data)
     record_stage(project, "analyze", "completed")
     log_stage(project, "analyze", "completed", prompt_hash=bundle.content_hash)
+    ui.update_stage("Analyzing screenshot", completed=True)
+    ui.show_output(output)
     print(f"[green]Saved:[/green] {output}")
     print(f"Prompt hash: {bundle.content_hash[:12]}")
     if not manifest.mode_confirmed:
@@ -361,6 +368,9 @@ def tokens(name: str):
         ),
     )
     client = LLMClient()
+    ui = get_progress_ui()
+    ui.start("Screenshot-to-UI", name)
+    ui.update_stage("Extracting design tokens")
     raw, errors = client.complete_structured(
         bundle.text,
         image=source,
@@ -370,6 +380,7 @@ def tokens(name: str):
     raw_path = project / "analysis" / "design-tokens.raw.txt"
     raw_path.write_text(raw, encoding="utf-8")
     if errors:
+        ui.set_status(f"Error: {errors[0]}")
         log_stage(project, "tokens", "failed", errors=errors)
         raise typer.BadParameter(
             "Design tokens output does not match design-tokens.schema.json:\n- "
@@ -387,6 +398,8 @@ def tokens(name: str):
     _write_json(output, data)
     record_stage(project, "tokens", "completed")
     log_stage(project, "tokens", "completed", prompt_hash=bundle.content_hash)
+    ui.update_stage("Extracting design tokens", completed=True)
+    ui.show_output(output)
     print(f"[green]Saved:[/green] {output}")
     print(f"Prompt hash: {bundle.content_hash[:12]}")
 
@@ -425,6 +438,9 @@ def decompose(name: str):
         manifest=manifest,
         context=context + "\nReturn only the JSON document described by the task.",
     )
+    ui = get_progress_ui()
+    ui.start("Screenshot-to-UI", name)
+    ui.update_stage("Decomposing into components")
     raw, errors = LLMClient().complete_structured(
         bundle.text,
         image=source,
@@ -434,6 +450,7 @@ def decompose(name: str):
     raw_path = project / "analysis" / "decomposition.raw.txt"
     raw_path.write_text(raw, encoding="utf-8")
     if errors:
+        ui.set_status(f"Error: {errors[0]}")
         log_stage(project, "decompose", "failed", errors=errors)
         raise typer.BadParameter(
             "Decomposition output does not match decomposition.schema.json:\n- "
@@ -452,6 +469,7 @@ def decompose(name: str):
         canvas_width, canvas_height = image.size
     errors = validate_decomposition_geometry(data, canvas_width, canvas_height)
     if errors:
+        ui.set_status(f"Geometry error: {errors[0]}")
         log_stage(project, "decompose", "failed", errors=errors)
         raise typer.BadParameter(
             "Decomposition geometry is inconsistent:\n- "
@@ -464,6 +482,8 @@ def decompose(name: str):
     _write_json(output, data)
     record_stage(project, "decompose", "completed")
     log_stage(project, "decompose", "completed", prompt_hash=bundle.content_hash)
+    ui.update_stage("Decomposing into components", completed=True)
+    ui.show_output(output)
     message = f"Saved {output}"
     if shared:
         message += f" ({shared} text instance(s) share a generated component)"
@@ -668,6 +688,15 @@ def build(name: str):
 
     retry_limit = int(app_config(ROOT).get("retry_limit", 2))
     client = LLMClient()
+    ui = get_progress_ui()
+    total_svg = sum(
+        1
+        for d in component_dirs
+        if d.is_dir()
+        and json.loads((d / "component.json").read_text()).get("generation_method")
+        not in ("shared", "raster")
+    )
+    ui.start("Screenshot-to-UI", name, total_components=total_svg)
 
     generated = 0
     raster = 0
@@ -686,6 +715,8 @@ def build(name: str):
             raster += 1
             upsert_component(project, component_id, status="completed", stage="qa_review")
             continue
+
+        ui.update_component(component_id, "processing")
 
         # Expected size = rendered visual bounds (layout size when the two
         # coincide), so a component with a drawn shadow is built at the size
@@ -808,8 +839,10 @@ def build(name: str):
         if svg_text is None:
             failed.append(component_id)
             upsert_component(project, component_id, status="failed", stage="generating")
+            ui.update_component(component_id, "failed")
             continue
         generated += 1
+        ui.advance_component()
         component["status"] = "in_progress"
         component["files"]["svg"] = "component.svg"
         _write_json(component_dir / "component.json", component)
@@ -833,15 +866,15 @@ def build(name: str):
             "component.json for the validation errors."
         )
     record_stage(project, "build", "completed")
+    report = assemble_project(project, render=True)
+    ui.update_stage("Building SVGs", completed=True)
+    output_path = project / report["output"]
+    ui.show_output(output_path)
     print(
         f"[green]Generated {generated} SVG components.[/green] "
         f"Already valid: {skipped}. Raster: {raster}"
     )
-
-    report = assemble_project(project, render=True)
-    print(
-        f"[green]Assembled.[/green] Output: {project / report['output']}"
-    )
+    print(f"[green]Assembled.[/green] Output: {output_path}")
     if report.get("preview"):
         print(f"Preview: {project / report['preview']}")
 
@@ -930,11 +963,17 @@ def assemble(
     from screenshot_to_ui.svg.assembler import AssemblyError, assemble_project
 
     project = project_path(name)
+    ui = get_progress_ui()
+    ui.start("Screenshot-to-UI", name)
+    ui.update_stage("Assembling final SVG")
     try:
         report = assemble_project(project, render=render)
     except AssemblyError as exc:
+        ui.set_status(f"Error: {exc}")
         log_stage(project, "assemble", "failed", errors=str(exc).splitlines())
         raise typer.BadParameter(str(exc)) from exc
+    ui.update_stage("Assembling final SVG", completed=True)
+    ui.show_output(project / report["output"])
     log_stage(
         project,
         "assemble",
@@ -950,8 +989,99 @@ def assemble(
         print(f"Preview: {project / report['preview']}")
 
 @app.command()
-def qa(name: str):
-    raise typer.Exit("Quality assurance is implemented in Phase 5.")
+def refine(
+    name: str,
+    provider: str = typer.Option(
+        "auto",
+        "--provider",
+        help="OCR provider: auto, apple_vision, tesseract, paddle.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        help="Re-run even if outputs exist and inputs haven't changed.",
+    ),
+    no_llm: bool = typer.Option(
+        False,
+        "--no-llm",
+        help="Skip LLM reconciliation; use deterministic matching only.",
+    ),
+):
+    """Refine component bounding-box accuracy using OpenCV + OCR + LLM."""
+    from screenshot_to_ui.core.manifest import load_project_manifest, record_stage
+    from screenshot_to_ui.engine.refiner import run_refinement
+
+    project = project_path(name)
+
+    # --- Gate: must have Phase 2 outputs ---
+    manifest = load_project_manifest(project)
+    if not manifest.mode_confirmed:
+        raise typer.BadParameter(
+            "Confirm the analysis mode first: screenshot-ui set-mode "
+            f"{name} --mode HYBRID"
+        )
+    if "decompose" not in manifest.pipeline.completed_stages:
+        raise typer.BadParameter(
+            "Run decompose first (refinement consumes the decomposition)."
+        )
+
+    analysis = project / "analysis" / "screenshot-analysis.json"
+    decomposition = project / "analysis" / "decomposition.json"
+    if not analysis.exists():
+        raise typer.BadParameter("Run analyze first.")
+    if not decomposition.exists():
+        raise typer.BadParameter("Run decompose first.")
+
+    # Check if outputs exist and inputs unchanged (unless --force).
+    outputs_exist = all(
+        (project / "analysis" / f).exists()
+        for f in (
+            "geometry-candidates.json",
+            "geometry-report.json",
+        )
+    )
+    if outputs_exist and not force:
+        print("[yellow]Refinement already exists. Use --force to re-run.[/yellow]")
+        return
+
+    print("Starting geometry refinement...")
+
+    ui = get_progress_ui()
+    ui.start("Screenshot-to-UI", name)
+    ui.update_stage("Detecting visual regions (OpenCV)")
+
+    result = run_refinement(
+        project,
+        provider=provider,
+        use_llm=not no_llm,
+        force=force,
+    )
+
+    ui.update_stage("Geometry refinement", completed=True)
+    output_path = result["candidates_path"]
+    ui.show_output(Path(output_path).parent)
+
+    print("Refinement complete.")
+    print(f"  CV candidates: {result['cv_count']}")
+    print(f"  OCR texts: {result['ocr_count']}")
+    print(f"  Matched: {result['matched_count']}")
+    print(f"  Ambiguous: {result['ambiguous_count']}")
+    print(f"  LLM results: {result['llm_results_count']}")
+    print(f"  Validation passed: {result['validation_passed']}")
+    print(f"  Validation failed: {result['validation_failed']}")
+    print(f"  Needs review: {result['needs_review']}")
+    print(f"  Provider: {result['provider_used']}")
+    failure = result.get('provider_failure')
+    if failure:
+        print(f"  Provider note: {failure}")
+    print("")
+    print("Outputs:")
+    print(f"  {result['candidates_path']}")
+    print(f"  {result['reconciliation_path']}")
+    print(f"  {result['report_path']}")
+
+    record_stage(project, "refine", "completed")
+    log_stage(project, "refine", "completed", **result)
 
 @app.command()
 def export(name: str):
