@@ -93,6 +93,26 @@ comes from `source_layout_bounds` in the manifest and component metadata.
 - Keep each component independently versioned.
 - Use one worker by default; benchmark before increasing concurrency.
 
+## Testing
+
+```bash
+uv sync --extra dev
+uv run ruff check src tests
+uv run pytest tests/ -q
+```
+
+To run the full pipeline on the bundled dashboard1 example:
+
+```bash
+.venv/bin/screenshot-ui tokens dashboard1
+.venv/bin/screenshot-ui decompose dashboard1
+.venv/bin/screenshot-ui refine dashboard1 --force
+.venv/bin/screenshot-ui build dashboard1
+.venv/bin/screenshot-ui assemble dashboard1
+```
+
+Outputs appear in `projects/dashboard1/output/`.
+
 ## Development
 
 ```bash
