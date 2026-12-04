@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Project Manifest",
+  "description": "Project metadata, analysis mode, source image reference, and pipeline status.",
+  "type": "object",
+  "required": ["project_id", "analysis_mode", "source_image", "pipeline_status"],
+  "properties": {
+    "project_id": {
+      "type": "string",
+      "description": "Unique project identifier."
+    },
+    "analysis_mode": {
+      "type": "string",
+      "enum": ["EXACT", "DESIGN", "HYBRID"],
+      "description": "Selected analysis mode."
+    },
+    "source_image": {
+      "type": "string",
+      "description": "Path to the original source screenshot."
+    },
+    "pipeline_status": {
+      "type": "string",
+      "description": "Current pipeline stage status."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Project creation timestamp."
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Last update timestamp."
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "component_id": { "type": "string" },
+          "status": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -46,6 +46,7 @@ Load the relevant instructions before each task:
 - Decomposition: prompts/analysis/decomposition.md
 - SVG generation: prompts/generation/component-generation.md
 - Visual QA: prompts/quality/visual-review.md
+- Icon generation: prompts/generation/icon-generation.md
 - Repair: prompts/quality/targeted-repair.md
 
 Load only references relevant to the current task.

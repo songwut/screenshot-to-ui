@@ -1,0 +1,69 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Design Tokens",
+  "description": "Extracted design tokens: colors, typography, spacing, grid system, shadows.",
+  "type": "object",
+  "required": ["colors", "typography", "spacing"],
+  "properties": {
+    "colors": {
+      "type": "array",
+      "description": "Extracted color palette.",
+      "items": {
+        "type": "object",
+        "required": ["name", "value"],
+        "properties": {
+          "name": { "type": "string" },
+          "value": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+          "usage": { "type": "string" }
+        }
+      }
+    },
+    "typography": {
+      "type": "array",
+      "description": "Extracted typography tokens.",
+      "items": {
+        "type": "object",
+        "required": ["name", "font_family"],
+        "properties": {
+          "name": { "type": "string" },
+          "font_family": { "type": "string" },
+          "font_size": { "type": "number" },
+          "font_weight": { "type": "string" },
+          "line_height": { "type": "number" }
+        }
+      }
+    },
+    "spacing": {
+      "type": "array",
+      "description": "Extracted spacing values.",
+      "items": {
+        "type": "object",
+        "required": ["name", "value"],
+        "properties": {
+          "name": { "type": "string" },
+          "value": { "type": "number" }
+        }
+      }
+    },
+    "grid_system": {
+      "type": "object",
+      "properties": {
+        "column_count": { "type": "integer" },
+        "column_width": { "type": "number" },
+        "gutter_width": { "type": "number" },
+        "margin": { "type": "number" }
+      }
+    },
+    "shadows": {
+      "type": "array",
+      "description": "Extracted shadow styles.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "value": { "type": "string" }
+        }
+      }
+    }
+  }
+}

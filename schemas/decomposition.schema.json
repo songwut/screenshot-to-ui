@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Decomposition",
+  "description": "Component decomposition plan: how the screenshot is split into reusable components.",
+  "type": "object",
+  "required": ["components"],
+  "properties": {
+    "components": {
+      "type": "array",
+      "description": "List of decomposed components.",
+      "items": {
+        "type": "object",
+        "required": ["component_id", "type", "bounds", "parent_id"],
+        "properties": {
+          "component_id": { "type": "string" },
+          "type": { "type": "string" },
+          "bounds": {
+            "type": "object",
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "width": { "type": "number" },
+              "height": { "type": "number" }
+            }
+          },
+          "parent_id": { "type": "string" },
+          "dependencies": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "reuse_target": { "type": "string" },
+          "generation_status": { "type": "string" }
+        }
+      }
+    }
+  }
+}
