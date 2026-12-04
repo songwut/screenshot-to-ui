@@ -30,12 +30,11 @@ Run stages individually:
 ```bash
 uv run screenshot-ui analyze dashboard-001
 uv run screenshot-ui set-mode dashboard-001 --mode hybrid
-uv run screenshot-ui tokens dashboard-001
 uv run screenshot-ui decompose dashboard-001
 uv run screenshot-ui crop dashboard-001
-uv run screenshot-ui validate dashboard-001
-uv run screenshot-ui preview dashboard-001
+uv run screenshot-ui build dashboard-001
 uv run screenshot-ui assemble dashboard-001
+uv run screenshot-ui preview dashboard-001
 uv run screenshot-ui status dashboard-001
 ```
 
@@ -51,11 +50,11 @@ Implemented:
 | Prompts | Loader injects referenced Markdown recursively, dedupes, returns a content hash |
 | Analysis | `analyze`, `set-mode`, `decompose` call the configured LLM and validate output against JSON schemas |
 | Crop | Component crops with padding, context crops, crop metadata, decomposition preview |
+| Build | Per-component LLM SVG generation (local origin, viewBox = component size), one retry on validation failure, raster components skipped |
 | SVG QA | Structural validation, `preview.png` per valid component |
 | Assembly | Layered `output/assembled.svg` + rendered `output/preview.png` behind a validation gate |
 
-Still scaffolded (clear blockers until implemented): `tokens`, `build` (LLM SVG
-generation), `qa`, `export`.
+Still scaffolded (clear blockers until implemented): `tokens`, `qa`, `export`.
 
 Two rules are enforced today:
 
@@ -72,7 +71,9 @@ or set `analysis_mode` in `config/app.yaml`. See
 
 Every project is created under `projects/{project-id}/` with `manifest.json`,
 `source/`, `analysis/`, `components/{id}/`, `qa/`, `previews/`, `output/` and
-`logs/`. The full contract is in `docs/project-structure.md`.
+`logs/`. The full contract is in `docs/project-structure.md`;
+`docs/pipeline.md` and `docs/data-contracts.md` describe the stages and the
+documents each stage reads and writes.
 
 Each component gets `component.json`, `source.png`, optional `context.png`, and
 after generation `component.svg` plus `preview.png`. Screen placement always

@@ -1,7 +1,7 @@
 import pytest
 
+from screenshot_to_ui.core.decomposition import Bounds
 from screenshot_to_ui.core.manifest import (
-    Bounds,
     create_project_manifest,
     load_project_manifest,
     record_stage,
@@ -46,6 +46,67 @@ def test_set_analysis_mode_persists_confirmation(tmp_path):
     reloaded = load_project_manifest(tmp_path)
     assert reloaded.analysis_mode == "HYBRID"
     assert reloaded.mode_confirmed is True
+
+
+def test_mode_change_invalidates_downstream(tmp_path):
+    manifest = create_project_manifest("demo", "original.png", 800, 600)
+    save_project_manifest(tmp_path, manifest)
+    set_analysis_mode(tmp_path, "exact")
+
+    record_stage(tmp_path, "analyze")
+    record_stage(tmp_path, "tokens")
+    record_stage(tmp_path, "decompose")
+    upsert_component(tmp_path, "card-001", status="completed", stage="completed")
+    tokens_file = tmp_path / "analysis" / "design-tokens.json"
+    tokens_file.parent.mkdir(parents=True, exist_ok=True)
+    tokens_file.write_text("{}", encoding="utf-8")
+    decomposition = tmp_path / "analysis" / "decomposition.json"
+    decomposition.write_text("{}", encoding="utf-8")
+    component_dir = tmp_path / "components" / "card-001"
+    component_dir.mkdir(parents=True)
+    (component_dir / "source.png").write_bytes(b"x")
+    analysis = tmp_path / "analysis" / "screenshot-analysis.json"
+    analysis.write_text("{}", encoding="utf-8")
+
+    updated = set_analysis_mode(tmp_path, "design")
+
+    assert updated.analysis_mode == "DESIGN"
+    assert updated.mode_confirmed is True
+    assert updated.status == "analysis_ready"
+    # Downstream stages were cleared and re-run is possible.
+    assert "tokens" not in updated.pipeline.completed_stages
+    assert "decompose" not in updated.pipeline.completed_stages
+    assert "analyze" in updated.pipeline.completed_stages
+    assert updated.components == []
+    # Derived artifacts deleted; the raw analysis is deliberately kept.
+    assert not tokens_file.exists()
+    assert not decomposition.exists()
+    assert not (tmp_path / "components").exists()
+    assert analysis.exists()
+
+    reloaded = load_project_manifest(tmp_path)
+    assert reloaded.analysis_mode == "DESIGN"
+    assert reloaded.pipeline.completed_stages == ["analyze"]
+    assert reloaded.components == []
+
+
+def test_same_mode_confirmation_keeps_downstream(tmp_path):
+    save_project_manifest(
+        tmp_path,
+        create_project_manifest("demo", "original.png", 800, 600),
+    )
+    set_analysis_mode(tmp_path, "exact")
+    record_stage(tmp_path, "tokens")
+    upsert_component(tmp_path, "card-001", status="completed", stage="completed")
+    tokens_file = tmp_path / "analysis" / "design-tokens.json"
+    tokens_file.parent.mkdir(parents=True, exist_ok=True)
+    tokens_file.write_text("{}", encoding="utf-8")
+
+    updated = set_analysis_mode(tmp_path, "EXACT")
+
+    assert "tokens" in updated.pipeline.completed_stages
+    assert len(updated.components) == 1
+    assert tokens_file.exists()
 
 
 def test_set_analysis_mode_rejects_unknown(tmp_path):

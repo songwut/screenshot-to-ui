@@ -39,6 +39,11 @@
     "dependencies": { "type": "array", "items": { "type": "string" } },
     "needs_context": { "type": "boolean" },
     "generation_method": { "type": "string" },
+    "content": { "type": ["string", "null"] },
+    "font_size": { "type": ["number", "null"] },
+    "color": { "type": ["string", "null"] },
+    "font_weight": { "type": ["string", "integer", "null"] },
+    "shared_with": { "type": ["string", "null"] },
     "mode_override": {
       "type": ["string", "null"],
       "enum": ["EXACT", "DESIGN", "HYBRID", null]

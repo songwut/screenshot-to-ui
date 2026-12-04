@@ -22,6 +22,7 @@ Do not redefine or override mode rules here.
 
 - Local origin is (0,0).
 - viewBox must exactly match the assigned component width and height.
+- If the component renders visual content beyond its layout box (drawn shadow, glow, focus ring), the assigned width and height are that rendered visual size. Place the main object centered in the viewBox, with the visual effects extending to its edges.
 - Do not include the component's screen-level x/y position; screen placement belongs to the assembly engine.
 - Do not use padded crop dimensions as the component viewBox.
 - Preserve measured proportions and pixel geometry in EXACT and HYBRID.

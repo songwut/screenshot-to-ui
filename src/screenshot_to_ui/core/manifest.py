@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -9,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from screenshot_to_ui.config.loader import find_repo_root
+from screenshot_to_ui.core.models import Bounds as CoreBounds
 from screenshot_to_ui.validators.json_validator import validate_against_schema
 
 AnalysisMode = Literal["EXACT", "DESIGN", "HYBRID"]
@@ -53,59 +55,16 @@ ComponentStage = Literal[
 
 DEFAULT_SPACING_SCALE = [4, 8, 12, 16, 24, 32, 40, 48, 64]
 
-
-class Bounds(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    x: int
-    y: int
-    width: int = Field(gt=0)
-    height: int = Field(gt=0)
-
-    @classmethod
-    def from_list(cls, values: list[int]) -> Bounds:
-        if len(values) != 4:
-            raise ValueError("Bounds must contain [x, y, width, height]")
-        return cls(x=values[0], y=values[1], width=values[2], height=values[3])
-
-
-# --- Decomposition models (analysis output, not the project manifest) --------
-
-
-class Component(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    id: str
-    name: str
-    type: str
-    parent_id: str | None = None
-    children: list[str] = []
-    layout_bounds: Bounds
-    visual_bounds: Bounds
-    crop_bounds: Bounds
-    z_index: int = 0
-    dependencies: list[str] = []
-    needs_context: bool = False
-    generation_method: str = "svg-native"
-
-
-class LayoutManifest(BaseModel):
-    width: int = Field(gt=0)
-    height: int = Field(gt=0)
-    components: list[Component]
-
-
-def load_manifest(path: Path) -> LayoutManifest:
-    return LayoutManifest.model_validate_json(path.read_text(encoding="utf-8"))
-
+# Bounds now lives in core/models.py (shared with the decomposition models).
+Bounds = CoreBounds  # re-export for backward compatibility
 
 # --- Project manifest --------------------------------------------------------
-
 
 class SourceInfo(BaseModel):
     model_config = ConfigDict(extra="forbid")
     filename: str
     width: int = Field(gt=0)
     height: int = Field(gt=0)
-
 
 class DesignSystem(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -114,13 +73,11 @@ class DesignSystem(BaseModel):
         default_factory=lambda: list(DEFAULT_SPACING_SCALE)
     )
 
-
 class PipelineState(BaseModel):
     model_config = ConfigDict(extra="forbid")
     current_stage: str = "created"
     completed_stages: list[str] = Field(default_factory=list)
     failed_stages: list[str] = Field(default_factory=list)
-
 
 class ComponentRef(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
@@ -132,14 +89,12 @@ class ComponentRef(BaseModel):
     files: list[str] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list)
 
-
 class Progress(BaseModel):
     model_config = ConfigDict(extra="forbid")
     total: int = Field(default=0, ge=0)
     completed: int = Field(default=0, ge=0)
     failed: int = Field(default=0, ge=0)
     pending: int = Field(default=0, ge=0)
-
 
 def compute_progress(components: list[ComponentRef]) -> Progress:
     total = len(components)
@@ -151,7 +106,6 @@ def compute_progress(components: list[ComponentRef]) -> Progress:
         failed=failed,
         pending=max(total - completed - failed, 0),
     )
-
 
 class ProjectManifest(BaseModel):
     """Source of truth for a single project's configuration and state."""
@@ -172,18 +126,14 @@ class ProjectManifest(BaseModel):
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
-
 def manifest_path(project_dir: Path) -> Path:
     return project_dir / MANIFEST_FILENAME
-
 
 def manifest_schema_path() -> Path:
     return find_repo_root() / "schemas" / "manifest.schema.json"
 
-
 def utc_now() -> datetime:
     return datetime.now(UTC)
-
 
 def create_project_manifest(
     project_id: str,
@@ -211,19 +161,16 @@ def create_project_manifest(
         updated_at=now,
     )
 
-
 def load_project_manifest(project_dir: Path) -> ProjectManifest:
     path = manifest_path(project_dir)
     if not path.is_file():
         raise FileNotFoundError(path)
     return ProjectManifest.model_validate_json(path.read_text(encoding="utf-8"))
 
-
 def validate_project_manifest(manifest: ProjectManifest) -> list[str]:
     return validate_against_schema(
         manifest.model_dump(mode="json"), manifest_schema_path()
     )
-
 
 def save_project_manifest(
     project_dir: Path, manifest: ProjectManifest
@@ -244,18 +191,77 @@ def save_project_manifest(
     os.replace(tmp, path)
     return manifest
 
+# Stages whose results are derived from the analysis mode.  When the confirmed
+# mode changes, a stage is stale if it completed, failed or is currently
+# running: its normalized output no longer matches the confirmed mode.
+_MODE_DEPENDENT_STAGES = ("tokens", "decompose", "crop", "build", "assemble")
+
+# Analysis artifacts whose contents depend on the mode.  The initial screenshot
+# analysis is mode-independent raw geometry and is deliberately kept, so a mode
+# change never discards the one stage that measured the original image.
+_MODE_DEPENDENT_ARTIFACTS = (
+    "analysis/design-tokens.json",
+    "analysis/design-tokens.raw.txt",
+    "analysis/decomposition.json",
+    "analysis/decomposition.raw.txt",
+    "previews/decomposition.png",
+)
+
+
+def invalidate_mode_dependent_stages(
+    manifest: ProjectManifest,
+) -> bool:
+    """Reset every downstream stage whose results derive from the confirmed
+    analysis mode.  Returns True when anything was reset."""
+    stages = set(
+        manifest.pipeline.completed_stages + manifest.pipeline.failed_stages
+    )
+    if manifest.pipeline.current_stage in _MODE_DEPENDENT_STAGES:
+        stages.add(manifest.pipeline.current_stage)
+    stale = stages & set(_MODE_DEPENDENT_STAGES)
+    if not stale and not manifest.components:
+        return False
+    for stage in stale:
+        if stage in manifest.pipeline.completed_stages:
+            manifest.pipeline.completed_stages.remove(stage)
+        if stage in manifest.pipeline.failed_stages:
+            manifest.pipeline.failed_stages.remove(stage)
+    manifest.components.clear()
+    return True
+
+
+def remove_mode_dependent_artifacts(project_dir: Path) -> list[Path]:
+    """Delete the mode-derived files, and component dirs, that a mode change
+    invalidates.  The screenshot analysis itself is kept."""
+    removed: list[Path] = []
+    for relative in _MODE_DEPENDENT_ARTIFACTS:
+        path = project_dir / relative
+        if path.is_file():
+            path.unlink()
+            removed.append(path)
+    components = project_dir / "components"
+    if components.is_dir():
+        shutil.rmtree(components)
+        removed.append(components)
+    return removed
+
 
 def set_analysis_mode(project_dir: Path, mode: str) -> ProjectManifest:
     normalized = mode.strip().upper()
     if normalized not in ("EXACT", "DESIGN", "HYBRID"):
         raise ValueError(f"Unknown analysis mode: {mode}")
     manifest = load_project_manifest(project_dir)
+    previous_mode = manifest.analysis_mode if manifest.mode_confirmed else None
     manifest.analysis_mode = normalized  # type: ignore[assignment]
     manifest.mode_confirmed = True
     if manifest.status in {"created", "analysis_pending"}:
         manifest.status = "analysis_ready"
+    if previous_mode is not None and previous_mode != normalized:
+        changed = invalidate_mode_dependent_stages(manifest)
+        if changed:
+            manifest.status = "analysis_ready"
+            remove_mode_dependent_artifacts(project_dir)
     return save_project_manifest(project_dir, manifest)
-
 
 def record_stage(
     project_dir: Path,
@@ -274,7 +280,6 @@ def record_stage(
     else:
         manifest.status = f"{stage}_running"
     return save_project_manifest(project_dir, manifest)
-
 
 def upsert_component(
     project_dir: Path,

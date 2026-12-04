@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 
 import typer
+from PIL import Image
 from rich import print
 
 from screenshot_to_ui.config.loader import app_config, find_repo_root
+from screenshot_to_ui.core.decomposition import validate_decomposition_geometry
 from screenshot_to_ui.core.manifest import (
     ANALYSIS_MODES,
     load_project_manifest,
@@ -35,20 +37,17 @@ PROJECTS = (
 SCHEMAS = ROOT / "schemas"
 PROMPTS = ROOT / "prompts"
 
-
 def project_path(name: str) -> Path:
     path = PROJECTS / name
     if not path.is_dir():
         raise typer.BadParameter(f"Project not found: {name}")
     return path
 
-
 def _write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
-
 
 def _component_files(component_dir: Path) -> list[str]:
     return [
@@ -57,6 +56,118 @@ def _component_files(component_dir: Path) -> list[str]:
         if (component_dir / name).is_file()
     ]
 
+def _load_schema(name: str) -> dict:
+    return json.loads((SCHEMAS / f"{name}.schema.json").read_text(encoding="utf-8"))
+
+def _canvas_context(source: Path) -> str:
+    with Image.open(source) as image:
+        width, height = image.size
+    return (
+        f"The source image canvas is exactly {width}x{height} pixels. "
+        "Report canvas.width="
+        f"{width} and canvas.height={height}, and express every coordinate, "
+        "bound and size in this pixel space. Do not rescale the image."
+    )
+
+
+def _hex_channels(value: str) -> tuple[int, int, int] | None:
+    value = value.strip().lstrip("#")
+    if len(value) == 3:
+        value = "".join(ch * 2 for ch in value)
+    if len(value) != 6:
+        return None
+    try:
+        return (
+            int(value[0:2], 16),
+            int(value[2:4], 16),
+            int(value[4:6], 16),
+        )
+    except ValueError:
+        return None
+
+
+def _colors_close(a: str, b: str) -> bool:
+    if a.lower() == b.lower():
+        return True
+    channel_a, channel_b = _hex_channels(a), _hex_channels(b)
+    if channel_a is None or channel_b is None:
+        return False
+    return all(abs(x - y) <= 32 for x, y in zip(channel_a, channel_b))
+
+
+_VALID_METHODS = {"svg-native", "raster", "shared"}
+_METHOD_ALIASES = {"image": "raster", "bitmap": "raster", "png": "raster"}
+
+
+def _normalize_generation_methods(
+    data: dict, canvas_width: int, canvas_height: int
+) -> None:
+    """Constrain generation_method to the declared vocabulary.
+
+    ``image``/``bitmap`` become ``raster``. A full-canvas layer (>=50% of
+    the screen) cannot be reconstructed economically as SVG, so it is
+    forced to ``raster`` regardless of what the model chose.
+    """
+    components = data.get("components")
+    if not isinstance(components, list):
+        return
+    canvas_area = max(1, canvas_width * canvas_height)
+    for spec in components:
+        if not isinstance(spec, dict):
+            continue
+        method = spec.get("generation_method")
+        if isinstance(method, str):
+            method = _METHOD_ALIASES.get(method, method)
+        bounds = spec.get("source_layout_bounds")
+        width = height = 0.0
+        if isinstance(bounds, list) and len(bounds) == 4:
+            try:
+                width, height = float(bounds[2]), float(bounds[3])
+            except (TypeError, ValueError):
+                width = height = 0.0
+        covers_most = width * height >= 0.5 * canvas_area
+        if method not in _VALID_METHODS or covers_most:
+            method = "raster"
+        spec["generation_method"] = method
+
+
+def _cluster_text_components(data: dict) -> int:
+    """Merge text components with the same size and color.
+
+    The first text of each cluster is canonical (it keeps the crop and the
+    single build call); the rest become shared instances that the assembler
+    replicates with their own position and content.
+    """
+    components = data.get("components")
+    if not isinstance(components, list):
+        return 0
+    clusters: list[dict] = []
+    for spec in components:
+        if not isinstance(spec, dict) or spec.get("type") != "text":
+            continue
+        size = spec.get("font_size")
+        color = spec.get("color")
+        if not isinstance(size, (int, float)) or not isinstance(color, str):
+            continue  # Cannot cluster without measured typography.
+        for cluster in clusters:
+            within_size = abs(cluster["font_size"] - float(size)) <= max(
+                2.0, cluster["font_size"] * 0.1
+            )
+            if within_size and _colors_close(color, cluster["color"]):
+                cluster["members"].append(spec)
+                break
+        else:
+            clusters.append(
+                {"font_size": float(size), "color": color, "members": [spec]}
+            )
+    shared = 0
+    for cluster in clusters:
+        canonical = cluster["members"][0]
+        for member in cluster["members"][1:]:
+            member["generation_method"] = "shared"
+            member["shared_with"] = canonical["id"]
+            shared += 1
+    return shared
 
 def _mode_context(manifest) -> str:
     if manifest.mode_confirmed:
@@ -71,9 +182,12 @@ def _mode_context(manifest) -> str:
         f"{default_mode}. Return analysis only."
     )
 
-
 @app.command()
-def doctor():
+def doctor(
+    probe: bool = typer.Option(
+        False, "--probe", help="Ping the LLM endpoint (GET /models)."
+    ),
+):
     print("[bold]Screenshot-to-UI doctor[/bold]")
     for name in ("app", "pipeline", "models", "quality"):
         status = "OK" if (ROOT / "config" / f"{name}.yaml").is_file() else "missing"
@@ -101,13 +215,19 @@ def doctor():
         print(f"LLM model: {client.model}")
     except Exception as exc:  # noqa: BLE001 - doctor reports environment issues
         print(f"[yellow]LLM not configured:[/yellow] {exc}")
+        client = None
+    if probe and client is not None:
+        try:
+            client.probe()
+            print("[green]LLM endpoint: reachable[/green]")
+        except Exception as exc:  # noqa: BLE001 - doctor reports environment issues
+            print(f"[red]LLM endpoint: unreachable ({exc!r})[/red]")
     try:
         import resvg_py  # noqa: F401
 
         print("[green]resvg-py import: OK[/green]")
     except Exception as exc:  # noqa: BLE001
         print(f"[yellow]resvg-py unavailable:[/yellow] {exc}")
-
 
 @app.command("new")
 def new_project(
@@ -128,12 +248,10 @@ def new_project(
     else:
         print("Analysis mode: not confirmed yet (set after analysis)")
 
-
 @app.command()
 def status(name: str):
     data = read_status(project_path(name))
     print(json.dumps(data, indent=2, ensure_ascii=False))
-
 
 @app.command("set-mode")
 def set_mode(
@@ -151,7 +269,6 @@ def set_mode(
         f"[green]Mode confirmed:[/green] {manifest.analysis_mode} "
         f"(mode_confirmed={manifest.mode_confirmed})"
     )
-
 
 @app.command()
 def analyze(name: str):
@@ -172,21 +289,27 @@ def analyze(name: str):
         manifest=manifest,
         context=(
             _mode_context(manifest)
+            + "\n"
+            + _canvas_context(source)
             + "\nReturn only the JSON document described by the task."
         ),
     )
-    result = LLMClient().complete(bundle.text, source)
-    data = extract_json(result)
+    raw, errors = LLMClient().complete_structured(
+        bundle.text,
+        image=source,
+        schema=_load_schema("analysis"),
+        max_retries=int(app_config(ROOT).get("retry_limit", 2)),
+    )
     raw_path = project / "analysis" / "screenshot-analysis.raw.txt"
-    errors = validate_against_schema(data, SCHEMAS / "analysis.schema.json")
+    raw_path.write_text(raw, encoding="utf-8")
     if errors:
-        raw_path.write_text(result, encoding="utf-8")
         log_stage(project, "analyze", "failed", errors=errors)
         raise typer.BadParameter(
             "Analysis output does not match analysis.schema.json:\n- "
             + "\n- ".join(errors)
             + f"\nRaw output kept at {raw_path}"
         )
+    data = extract_json(raw)
     output = project / "analysis" / "screenshot-analysis.json"
     _write_json(output, data)
     record_stage(project, "analyze", "completed")
@@ -204,11 +327,68 @@ def analyze(name: str):
     else:
         print(f"Analysis mode: {manifest.analysis_mode} (already confirmed)")
 
-
 @app.command()
 def tokens(name: str):
-    raise typer.Exit("Token extraction is implemented in Phase 2.")
-
+    project = project_path(name)
+    manifest = load_project_manifest(project)
+    if not manifest.mode_confirmed:
+        raise typer.BadParameter(
+            "Confirm the analysis mode first: screenshot-ui set-mode "
+            f"{name} --mode HYBRID"
+        )
+    if "analyze" not in manifest.pipeline.completed_stages:
+        raise typer.BadParameter(
+            "Run analyze first (design tokens are extracted from the analysis)."
+        )
+    analysis = project / "analysis" / "screenshot-analysis.json"
+    if not analysis.exists():
+        raise typer.BadParameter("Run analyze first.")
+    source = source_image_path(project)
+    bundle = build_prompt(
+        ROOT,
+        "prompts/analysis/design-tokens.md",
+        references=[
+            "prompts/system/base.md",
+            "prompts/system/analysis-modes.md",
+        ],
+        manifest=manifest,
+        context=(
+            _canvas_context(source)
+            + f"\nThe confirmed analysis mode is {manifest.analysis_mode}.\n"
+            + "\nScreenshot analysis JSON:\n"
+            + analysis.read_text(encoding="utf-8")
+            + "\nReturn only the JSON document described by the task."
+        ),
+    )
+    client = LLMClient()
+    raw, errors = client.complete_structured(
+        bundle.text,
+        image=source,
+        schema=_load_schema("design-tokens"),
+        max_retries=int(app_config(ROOT).get("retry_limit", 2)),
+    )
+    raw_path = project / "analysis" / "design-tokens.raw.txt"
+    raw_path.write_text(raw, encoding="utf-8")
+    if errors:
+        log_stage(project, "tokens", "failed", errors=errors)
+        raise typer.BadParameter(
+            "Design tokens output does not match design-tokens.schema.json:\n- "
+            + "\n- ".join(errors)
+            + f"\nRaw output kept at {raw_path}"
+        )
+    data = extract_json(raw)
+    if data.get("analysis_mode") and data["analysis_mode"] != manifest.analysis_mode:
+        raise typer.BadParameter(
+            "Token extraction returned analysis_mode="
+            f"{data.get('analysis_mode')!r}, but the confirmed project mode is "
+            f"{manifest.analysis_mode!r}."
+        )
+    output = project / "analysis" / "design-tokens.json"
+    _write_json(output, data)
+    record_stage(project, "tokens", "completed")
+    log_stage(project, "tokens", "completed", prompt_hash=bundle.content_hash)
+    print(f"[green]Saved:[/green] {output}")
+    print(f"Prompt hash: {bundle.content_hash[:12]}")
 
 @app.command()
 def decompose(name: str):
@@ -222,7 +402,18 @@ def decompose(name: str):
     analysis = project / "analysis" / "screenshot-analysis.json"
     if not analysis.exists():
         raise typer.BadParameter("Run analyze first.")
+    if "tokens" not in manifest.pipeline.completed_stages:
+        raise typer.BadParameter(
+            "Run tokens first (decomposition consumes the design tokens)."
+        )
     source = source_image_path(project)
+    context = _canvas_context(source) + "\nScreenshot analysis JSON:\n"
+    context += analysis.read_text(encoding="utf-8")
+    tokens_file = project / "analysis" / "design-tokens.json"
+    if tokens_file.exists():
+        context += "\nDesign tokens JSON:\n" + tokens_file.read_text(
+            encoding="utf-8"
+        )
     bundle = build_prompt(
         ROOT,
         "prompts/analysis/decomposition.md",
@@ -232,10 +423,24 @@ def decompose(name: str):
             "prompts/system/svg-rules.md",
         ],
         manifest=manifest,
-        context="Screenshot analysis JSON:\n" + analysis.read_text(encoding="utf-8"),
+        context=context + "\nReturn only the JSON document described by the task.",
     )
-    result = LLMClient().complete(bundle.text, source)
-    data = extract_json(result)
+    raw, errors = LLMClient().complete_structured(
+        bundle.text,
+        image=source,
+        schema=_load_schema("decomposition"),
+        max_retries=int(app_config(ROOT).get("retry_limit", 2)),
+    )
+    raw_path = project / "analysis" / "decomposition.raw.txt"
+    raw_path.write_text(raw, encoding="utf-8")
+    if errors:
+        log_stage(project, "decompose", "failed", errors=errors)
+        raise typer.BadParameter(
+            "Decomposition output does not match decomposition.schema.json:\n- "
+            + "\n- ".join(errors)
+            + f"\nRaw output kept at {raw_path}"
+        )
+    data = extract_json(raw)
     returned_mode = data.get("analysis_mode")
     if returned_mode and returned_mode != manifest.analysis_mode:
         raise typer.BadParameter(
@@ -243,22 +448,26 @@ def decompose(name: str):
             f"{returned_mode!r}, but the confirmed project mode is "
             f"{manifest.analysis_mode!r}. Do not override the project mode."
         )
-    errors = validate_against_schema(data, SCHEMAS / "decomposition.schema.json")
+    with Image.open(source) as image:
+        canvas_width, canvas_height = image.size
+    errors = validate_decomposition_geometry(data, canvas_width, canvas_height)
     if errors:
-        raw_path = project / "analysis" / "decomposition.raw.txt"
-        raw_path.write_text(result, encoding="utf-8")
         log_stage(project, "decompose", "failed", errors=errors)
         raise typer.BadParameter(
-            "Decomposition output does not match decomposition.schema.json:\n- "
+            "Decomposition geometry is inconsistent:\n- "
             + "\n- ".join(errors)
             + f"\nRaw output kept at {raw_path}"
         )
+    _normalize_generation_methods(data, canvas_width, canvas_height)
+    shared = _cluster_text_components(data)
     output = project / "analysis" / "decomposition.json"
     _write_json(output, data)
     record_stage(project, "decompose", "completed")
     log_stage(project, "decompose", "completed", prompt_hash=bundle.content_hash)
-    print(f"[green]Saved:[/green] {output}")
-
+    message = f"Saved {output}"
+    if shared:
+        message += f" ({shared} text instance(s) share a generated component)"
+    print(f"[green]{message}[/green]")
 
 @app.command()
 def crop(
@@ -299,12 +508,52 @@ def crop(
         component_id = spec["id"]
         component_dir = project / "components" / component_id
         (component_dir / "history").mkdir(parents=True, exist_ok=True)
+        shared_with = spec.get("shared_with")
+        if spec.get("generation_method") == "shared" and shared_with:
+            # Shared text instance: no own crop, no LLM call. The assembler
+            # replicates the canonical component at this position.
+            component = {
+                "id": component_id,
+                "name": spec.get("name", component_id),
+                "type": spec.get("type", "other"),
+                "parent_id": spec.get("parent_id"),
+                "source_layout_bounds": spec["source_layout_bounds"],
+                "source_visual_bounds": spec["source_visual_bounds"],
+                "source_crop_bounds": spec["source_crop_bounds"],
+                "normalized_layout_bounds": spec.get("normalized_layout_bounds"),
+                "normalized_visual_bounds": spec.get("normalized_visual_bounds"),
+                "z_index": spec.get("z_index", 0),
+                "dependencies": spec.get("dependencies", []),
+                "needs_context": False,
+                "generation_method": "shared",
+                "mode_override": spec.get("mode_override"),
+                "content": spec.get("content"),
+                "font_size": spec.get("font_size"),
+                "color": spec.get("color"),
+                "font_weight": spec.get("font_weight"),
+                "shared_with": shared_with,
+                "status": "cropped",
+                "files": {},
+            }
+            errors = validate_against_schema(component, component_schema)
+            if errors:
+                raise typer.BadParameter(
+                    f"Component {component_id} metadata is invalid:\n- "
+                    + "\n- ".join(errors)
+                )
+            _write_json(component_dir / "component.json", component)
+            upsert_component(project, component_id, status="in_progress", stage="cropped")
+            created += 1
+            continue
+
         bounds = spec["source_crop_bounds"]
+        visual = spec.get("source_visual_bounds") or spec["source_layout_bounds"]
         crop_meta = crop_component(
             source,
             component_dir / "source.png",
             (bounds[0], bounds[1], bounds[2], bounds[3]),
             effective_padding,
+            visual_bounds=(visual[0], visual[1], visual[2], visual[3]),
         )
         context_file = None
         if spec.get("needs_context"):
@@ -331,6 +580,11 @@ def crop(
             "needs_context": bool(spec.get("needs_context", False)),
             "generation_method": spec.get("generation_method", "svg-native"),
             "mode_override": spec.get("mode_override"),
+            "content": spec.get("content"),
+            "font_size": spec.get("font_size"),
+            "color": spec.get("color"),
+            "font_weight": spec.get("font_weight"),
+            "shared_with": spec.get("shared_with"),
             "status": "cropped",
             "files": {
                 "source": "source.png",
@@ -371,11 +625,225 @@ def crop(
     print(f"[green]Cropped {created} components.[/green]")
     print(f"Padding: {effective_padding}px | Preview: {preview}")
 
+def _extract_svg(text: str) -> str:
+    """Return the SVG document from raw model output, raising on none."""
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        stripped = stripped.strip("`")
+        if stripped.lower().startswith("svg"):
+            stripped = stripped[3:]
+        stripped = stripped.strip()
+    start = stripped.find("<svg")
+    if start < 0:
+        raise ValueError("No <svg> document found in model output")
+    end = stripped.rfind("</svg>")
+    if end < 0:
+        raise ValueError("SVG document is not closed")
+    return stripped[start : end + len("</svg>")]
+
 
 @app.command()
 def build(name: str):
-    raise typer.Exit("Component generation is implemented in Phase 3 (SVG generation).")
+    """Generate one SVG per component (LLM), then validate and assemble."""
+    from screenshot_to_ui.svg.assembler import assemble_project
+    from screenshot_to_ui.svg.validator import validate_svg
 
+    project = project_path(name)
+    manifest = load_project_manifest(project)
+    if not manifest.mode_confirmed:
+        raise typer.BadParameter(
+            "Confirm the analysis mode before building: screenshot-ui set-mode "
+            f"{name} --mode HYBRID"
+        )
+    decomposition_file = project / "analysis" / "decomposition.json"
+    if not decomposition_file.exists():
+        raise typer.BadParameter("Run crop first (decompose required before crop).")
+    components = sorted(
+        (project / "components").iterdir(),
+        key=lambda d: (d.is_file(), d.name),
+    )
+    component_dirs = [d for d in components if d.is_dir()]
+    if not component_dirs:
+        raise typer.BadParameter("No components to build. Run crop first.")
+
+    retry_limit = int(app_config(ROOT).get("retry_limit", 2))
+    client = LLMClient()
+
+    generated = 0
+    raster = 0
+    skipped = 0
+    failed: list[str] = []
+    for component_dir in component_dirs:
+        component = json.loads((component_dir / "component.json").read_text(encoding="utf-8"))
+        component_id = component["id"]
+        method = component.get("generation_method")
+        if method == "shared":
+            # Replicated by the assembler from its canonical component.
+            skipped += 1
+            upsert_component(project, component_id, status="completed", stage="qa_review")
+            continue
+        if method == "raster":
+            raster += 1
+            upsert_component(project, component_id, status="completed", stage="qa_review")
+            continue
+
+        # Expected size = rendered visual bounds (layout size when the two
+        # coincide), so a component with a drawn shadow is built at the size
+        # it actually occupies.
+        layout = component["source_layout_bounds"]
+        visual = component.get("source_visual_bounds") or layout
+        width, height = int(visual[2]), int(visual[3])
+        svg_output = component_dir / "component.svg"
+        if svg_output.is_file():
+            existing = validate_svg(svg_output, expected_size=(width, height))
+            if not existing["errors"]:
+                skipped += 1
+                upsert_component(
+                    project,
+                    component_id,
+                    status="in_progress",
+                    stage="validating",
+                    files=_component_files(component_dir),
+                )
+                continue
+        crop = component.get("crop", {})
+        origin = crop.get("component_origin_in_crop", [0, 0])
+
+        context_lines = [
+            "Confirmed analysis_mode: "
+            + str(component.get("mode_override") or manifest.analysis_mode),
+            "Component specification (source-image pixel bounds):",
+            json.dumps(
+                {
+                    key: component.get(key)
+                    for key in (
+                        "id",
+                        "name",
+                        "type",
+                        "parent_id",
+                        "source_layout_bounds",
+                        "source_visual_bounds",
+                        "source_crop_bounds",
+                        "z_index",
+                        "generation_method",
+                    )
+                },
+                indent=2,
+            ),
+            f"Crop geometry: the source image crop is {crop.get('crop_width', 0)}x{crop.get('crop_height', 0)} px.",
+            f"Inside the crop, the component occupies ({int(origin[0])}, {int(origin[1])}) at {width}x{height} px.",
+            f"Your SVG must be exactly {width}x{height} px (viewBox 0 0 {width} {height}): the component's rendered visual size, not the padded crop size.",
+            "The crop image may contain padding around the component; ignore it.",
+        ]
+        refs = [
+            "prompts/system/base.md",
+            "prompts/system/svg-rules.md",
+            "prompts/system/analysis-modes.md",
+        ]
+        if component.get("needs_context"):
+            context_file = (component_dir / "context.png")
+            if context_file.is_file():
+                context_lines.append(
+                    "The attached context image shows the component's surroundings for fidelity."
+                )
+
+        bundle = build_prompt(
+            ROOT,
+            "prompts/generation/component-generation.md",
+            references=refs,
+            manifest=manifest,
+            context="\n".join(context_lines) + "\nReturn complete SVG only.",
+        )
+        svg_output = component_dir / "component.svg"
+        context_path = (
+            component_dir / "context.png"
+            if component.get("needs_context")
+            and (component_dir / "context.png").is_file()
+            else None
+        )
+        svg_text: str | None = None
+        errors: list[str] = []
+        for attempt in range(1, retry_limit + 2):
+            try:
+                raw = client.complete(
+                    bundle.text,
+                    component_dir / "source.png",
+                    context_image=context_path,
+                )
+            except Exception as exc:  # noqa: BLE001 - one bad call must not kill the run
+                history_dir = component_dir / "history"
+                history_dir.mkdir(exist_ok=True)
+                (history_dir / f"attempt-{attempt}.error.txt").write_text(
+                    f"{type(exc).__name__}: {exc}\n", encoding="utf-8"
+                )
+                errors = [f"LLM request failed: {exc}"]
+                svg_text = None
+                continue
+            (component_dir / "history").mkdir(exist_ok=True)
+            (component_dir / "history" / f"attempt-{attempt}.svg.txt").write_text(
+                raw, encoding="utf-8"
+            )
+            try:
+                svg_text = _extract_svg(raw)
+            except ValueError as exc:
+                errors = [str(exc)]
+            else:
+                svg_output.write_text(svg_text, encoding="utf-8")
+                result = validate_svg(svg_output, expected_size=(width, height))
+                errors = result["errors"]
+            if not errors:
+                break
+            bundle = build_prompt(
+                ROOT,
+                "prompts/generation/component-generation.md",
+                references=refs,
+                manifest=manifest,
+                context=(
+                    "\n".join(context_lines)
+                    + "\nThe previous attempt failed validation:\n- "
+                    + "\n- ".join(errors)
+                    + "\nFix these problems and return complete SVG only."
+                ),
+            )
+        if svg_text is None:
+            failed.append(component_id)
+            upsert_component(project, component_id, status="failed", stage="generating")
+            continue
+        generated += 1
+        component["status"] = "in_progress"
+        component["files"]["svg"] = "component.svg"
+        _write_json(component_dir / "component.json", component)
+        upsert_component(
+            project,
+            component_id,
+            status="in_progress",
+            stage="generating",
+            files=_component_files(component_dir),
+        )
+
+    if failed:
+        record_stage(project, "build", "failed")
+        print(
+            f"[red]Failed: {', '.join(failed)}[/red] "
+            f"(generated {generated}, already valid {skipped}, raster {raster}). "
+            "See components/*/history for raw output; rerun build to resume."
+        )
+        raise typer.BadParameter(
+            "Some components failed SVG generation; see history/*.svg.txt and "
+            "component.json for the validation errors."
+        )
+    record_stage(project, "build", "completed")
+    print(
+        f"[green]Generated {generated} SVG components.[/green] "
+        f"Already valid: {skipped}. Raster: {raster}"
+    )
+
+    report = assemble_project(project, render=True)
+    print(
+        f"[green]Assembled.[/green] Output: {project / report['output']}"
+    )
+    if report.get("preview"):
+        print(f"Preview: {project / report['preview']}")
 
 @app.command()
 def validate(name: str):
@@ -424,7 +892,6 @@ def validate(name: str):
     else:
         print(f"[yellow]No component SVGs to validate.[/yellow] Report: {output}")
 
-
 @app.command()
 def preview(name: str):
     from screenshot_to_ui.svg.preview import render_component_preview
@@ -450,7 +917,6 @@ def preview(name: str):
         print(f"{component_dir.name}: {output}")
     log_stage(project, "preview", "completed", rendered=rendered, skipped=skipped)
     print(f"[green]Rendered {rendered} component previews.[/green]")
-
 
 @app.command()
 def assemble(
@@ -483,16 +949,13 @@ def assemble(
     if report.get("preview"):
         print(f"Preview: {project / report['preview']}")
 
-
 @app.command()
 def qa(name: str):
     raise typer.Exit("Quality assurance is implemented in Phase 5.")
 
-
 @app.command()
 def export(name: str):
     raise typer.Exit("Export is implemented in Phase 6.")
-
 
 if __name__ == "__main__":
     app()

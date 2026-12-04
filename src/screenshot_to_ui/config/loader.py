@@ -20,6 +20,7 @@ DEFAULTS: dict[str, dict] = {
         "default_crop_padding": 8,
         "default_worker_count": 1,
         "default_export_scales": [1, 2, 3],
+        "retry_limit": 2,
     },
     "pipeline": {
         "stages": [

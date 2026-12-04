@@ -37,26 +37,47 @@ def extract_json(text: str) -> Any:
     """
     candidates = [match.strip() for match in _FENCE.findall(text)]
     candidates.append(text.strip())
+    decoder = json.JSONDecoder()
     for candidate in candidates:
         if not candidate:
             continue
         try:
             return json.loads(candidate)
         except json.JSONDecodeError:
-            continue
-        # Tolerate trailing prose by decoding only the leading document.
-        try:
-            decoder = json.JSONDecoder()
-            value, _ = decoder.raw_decode(candidate)
+            pass
+        # Tolerate leading/trailing prose by decoding the first JSON document.
+        for index, char in enumerate(candidate):
+            if char not in "[{":
+                continue
+            try:
+                value, _ = decoder.raw_decode(candidate[index:])
+            except json.JSONDecodeError:
+                continue
             return value
-        except json.JSONDecodeError:
-            continue
     raise ValueError("No JSON document found in model output")
+
+
+def _as_number(value: Any, expected: str) -> Any:
+    """Coerce numeric strings (e.g. ``"800"``) for number checks.
+
+    LLM JSON with ``strict: true`` should not contain numeric strings, but the
+    correction loop must report them as errors rather than crash the checks.
+    """
+    if expected in ("number", "integer") and isinstance(value, str):
+        text = value.strip()
+        try:
+            return float(text) if expected == "number" else int(text)
+        except ValueError:
+            return value
+    return value
 
 
 def _check_type(value: Any, expected: str | list[str]) -> bool:
     expected_types = expected if isinstance(expected, list) else [expected]
-    return any(_TYPE_CHECKS.get(name, lambda _: True)(value) for name in expected_types)
+    return any(
+        _TYPE_CHECKS.get(name, lambda _: True)(_as_number(value, name))
+        for name in expected_types
+    )
 
 
 def validate_instance(instance: Any, schema: dict, path: str = "$") -> list[str]:
@@ -105,13 +126,29 @@ def validate_instance(instance: Any, schema: dict, path: str = "$") -> list[str]
             errors.append(f"{path}: below minimum {schema['minimum']}")
         if "maximum" in schema and instance > schema["maximum"]:
             errors.append(f"{path}: above maximum {schema['maximum']}")
+    elif isinstance(instance, str) and schema.get("type") in ("number", "integer"):
+        try:
+            value = float(instance.strip())
+        except ValueError:
+            value = None
+        if value is None:
+            errors.append(f"{path}: {instance!r} is not a number")
+        else:
+            if "minimum" in schema and value < schema["minimum"]:
+                errors.append(f"{path}: below minimum {schema['minimum']}")
+            if "maximum" in schema and value > schema["maximum"]:
+                errors.append(f"{path}: above maximum {schema['maximum']}")
 
     return errors
 
 
-def validate_against_schema(instance: Any, schema_path) -> list[str]:
-    """Load a schema file and validate ``instance`` against it."""
+def validate_against_schema(instance: Any, schema) -> list[str]:
+    """Validate ``instance`` against ``schema``.
+
+    ``schema`` is either a parsed dict or a path to a JSON schema file.
+    """
     from pathlib import Path
 
-    schema = json.loads(Path(schema_path).read_text(encoding="utf-8"))
+    if not isinstance(schema, dict):
+        schema = json.loads(Path(schema).read_text(encoding="utf-8"))
     return validate_instance(instance, schema)
