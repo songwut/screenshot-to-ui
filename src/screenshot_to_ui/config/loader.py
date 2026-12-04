@@ -27,6 +27,7 @@ DEFAULTS: dict[str, dict] = {
             "analyze",
             "tokens",
             "decompose",
+            "refine",
             "crop",
             "build",
             "validate",

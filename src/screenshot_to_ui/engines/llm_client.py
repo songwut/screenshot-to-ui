@@ -68,6 +68,7 @@ class LLMClient:
             "model": self.model,
             "messages": [{"role": "user", "content": content}],
             "temperature": 0,
+            "max_tokens": 16384,
         }
         if self.reasoning_effort:
             payload["reasoning_effort"] = self.reasoning_effort

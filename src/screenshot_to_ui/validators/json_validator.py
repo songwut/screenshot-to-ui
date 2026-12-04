@@ -30,10 +30,118 @@ _TYPE_CHECKS = {
 }
 
 
+def _find_root_brace(text: str) -> int | None:
+    """Find the position of the root '{' in a (possibly truncated) JSON text.
+
+    Returns the index of the root opening brace, or None if no JSON found.
+    Prefers a brace that contains known top-level keys like 'analysis_mode'
+    or 'components' (used by decomposition output).
+    """
+    in_string = False
+    escape = False
+    depth = 0
+    root = None
+    root_key_pos = None
+
+    # Scan for known root keys: "analysis_mode" or "components"
+    for i in range(len(text) - 15):
+        if text[i:i+15] == '"analysis_mode"' or text[i:i+10] == '"components"':
+            root_key_pos = i
+            break
+
+    for i, ch in enumerate(text):
+        if escape:
+            escape = False
+            continue
+        if ch == "\\":
+            escape = True
+            continue
+        if ch == '"' and not escape:
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+            if depth == 1:
+                root = i
+                # If this brace contains the root key, return it.
+                if root_key_pos is not None:
+                    rest = text[i:]
+                    if '"analysis_mode"' in rest or '"components"' in rest:
+                        return i
+        elif ch == "}":
+            depth -= 1
+
+    return root
+
+
+def _repair_json(text: str) -> str | None:
+    """Attempt to repair truncated or malformed JSON.
+
+    Strategy: find the root '{' that contains the top-level keys, then
+    close all open braces/brackets in reverse order.
+
+    Returns repaired text or None if no repair possible.
+    """
+    depth = 0
+    in_string = False
+    escape = False
+    brace_stack = []  # tracks '{' and '[' positions
+
+    for i, ch in enumerate(text):
+        if escape:
+            escape = False
+            continue
+        if ch == "\\":
+            escape = True
+            continue
+        if ch == '"' and not escape:
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch in "{[":
+            depth += 1
+            brace_stack.append((ch, i))
+        elif ch in "}]":
+            depth -= 1
+
+    if depth <= 0:
+        return None  # Not truncated — let normal parsing handle it
+
+    root = _find_root_brace(text)
+    if root is None:
+        return None
+
+    # Close all open braces/brackets in reverse order
+    stripped = text.rstrip()
+    repaired = stripped
+
+    while brace_stack:
+        char, _ = brace_stack.pop()
+        close = "}" if char == "{" else "]"
+        repaired += close
+
+    return repaired
+
+
+def _try_parse_with_repair(text: str) -> Any | None:
+    """Try the repaired JSON; return parsed value or None."""
+    repaired = _repair_json(text)
+    if repaired is None:
+        return None
+    try:
+        return json.loads(repaired)
+    except json.JSONDecodeError:
+        return None
+
+
 def extract_json(text: str) -> Any:
     """Return the first JSON value found in ``text``.
 
     Raises ``ValueError`` when no JSON document can be parsed.
+    Tries to repair truncated JSON (missing closing braces, missing commas).
     """
     candidates = [match.strip() for match in _FENCE.findall(text)]
     candidates.append(text.strip())
@@ -45,6 +153,10 @@ def extract_json(text: str) -> Any:
             return json.loads(candidate)
         except json.JSONDecodeError:
             pass
+        # Try to repair truncated JSON.
+        repaired = _try_parse_with_repair(candidate)
+        if repaired is not None:
+            return repaired
         # Tolerate leading/trailing prose by decoding the first JSON document.
         for index, char in enumerate(candidate):
             if char not in "[{":

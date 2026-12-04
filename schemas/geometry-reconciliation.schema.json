@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Geometry Reconciliation",
+  "description": "LLM reconciliation results and post-refinement validation.",
+  "type": "object",
+  "required": ["reconciliation", "validation"],
+  "properties": {
+    "reconciliation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["component_id", "action", "python_validated"],
+        "properties": {
+          "component_id": { "type": "string" },
+          "action": { "type": "string" },
+          "candidate_ids": { "type": "array", "items": { "type": "string" } },
+          "margin_pixels": { "type": "integer" },
+          "new_bounds": { "type": ["array", "null"], "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+          "python_validated": { "type": "boolean" },
+          "rejection_reason": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "required": ["total", "passed", "failed", "needs_review"],
+      "properties": {
+        "total": { "type": "integer" },
+        "passed": { "type": "integer" },
+        "failed": { "type": "integer" },
+        "needs_review": { "type": "integer" }
+      }
+    }
+  }
+}

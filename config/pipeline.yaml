@@ -1,6 +1,7 @@
 stages:
   - analyze
   - decompose
+  - refine
   - crop
   - ocr
   - build

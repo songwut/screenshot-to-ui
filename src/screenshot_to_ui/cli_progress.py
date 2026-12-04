@@ -1,23 +1,61 @@
-"""Live pipeline progress display using Rich.
+"""Live pipeline progress display — text-only.
 
-Shows a compact panel with stage, component progress, and status —
-updates in-place as the GPU/LLM runs.
+Shows a compact text panel with stage, component progress, and status.
+Updates in-place as the GPU/LLM runs.
+
+No Rich Progress widget (compatibility-safe).
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
-from rich.console import Group
-from rich.progress import (
-    BarColumn,
-    Progress,
-    SpinnerColumn,
-    TextColumn,
-    TimeElapsedColumn,
-)
+from rich.console import Console
+from rich.panel import Panel
 from rich.text import Text
+
+
+def _status_icon(status: str) -> Text:
+    return Text({
+        "completed": "✓",
+        "failed": "✗",
+        "in_progress": "⟳",
+        "pending": "○",
+        "not_started": "○",
+    }.get(status, "?"), style={"completed": "green", "failed": "red"}.get(status, "dim"))
+
+
+def _render_panel(stage_name: str, components: list[dict[str, Any]], output_path: str | Path | None = None) -> Panel:
+    """Render a progress panel without Rich Progress widget."""
+    total = len(components) if components else 0
+    completed = sum(1 for c in components if c.get("status") in ("completed",))
+    in_progress = sum(1 for c in components if c.get("status") == "in_progress")
+
+    header = Text.assemble(
+        Text("Pipeline Progress", style="bold blue"), "\n",
+        Text(f"Stage: {stage_name} | {completed}/{total} components ({in_progress} processing)\n", style="dim"),
+    )
+
+    # Current component being processed.
+    current = next((c for c in components if c.get("status") == "in_progress"), None)
+    if current:
+        current_text = Text.assemble(
+            Text("Current: ", style="bold yellow"),
+            Text(f"{current.get('id', '?')} [{current.get('status', '?')}]\n", style="yellow"),
+        )
+    else:
+        current_text = Text("\n")
+
+    # Output path.
+    if output_path:
+        output_text = Text.assemble(Text("Output: ", style="bold green"), Text(str(output_path), style="green"))
+    else:
+        output_text = Text("\n")
+
+    body = Text("\n").join([header, current_text, output_text])
+    return Panel(body, title="Screenshot-to-UI Pipeline", border_style="blue")
+
 
 # Singleton progress UI (created on first use).
 _ui: ProgressUI | None = None
@@ -32,30 +70,22 @@ def get_progress_ui() -> ProgressUI:
 
 
 class ProgressUI:
-    """Minimal Rich-based progress panel for the pipeline.
+    """Minimal text-based progress panel for the pipeline.
 
     Shows:
-    - Stage name + spinner
-    - Component progress (X/Y)
+    - Stage name + status
+    - Component progress (X/Y processed)
     - Status messages (processing, done, error)
     - Output path when available
     """
 
     def __init__(self) -> None:
-        self.progress = Progress(
-            SpinnerColumn(spinner_name="dots"),
-            TextColumn("[bold blue]{task.name}[/]"),
-            BarColumn(complete_style="blue", finished_style="green"),
-            TextColumn("[dim]{task.percentage:.0f}%[/]"),
-            TimeElapsedColumn(),
-            console=None,  # Lazy init
-            transient=False,
-        )
-        self._group: Group | None = None
-        self._stage_task: int | None = None
-        self._comp_task: int | None = None
-        self._status_text: Text | None = None
+        self.console: Console | None = None
+        self._stage_name: str = ""
+        self._components: list[dict[str, Any]] = []
+        self._output_path: str | Path | None = None
         self._started = False
+        self._rendered = False
 
     def start(
         self,
@@ -66,93 +96,68 @@ class ProgressUI:
         """Start the progress display."""
         if self._started:
             return
-        # Lazy console init.
-        from rich.console import Console
         self.console = Console()
         self._started = True
-
-        now = datetime.now(UTC).strftime("%H:%M:%S UTC")
-
-        # Status message.
-        self._status_text = Text(f"[dim]{pipeline_name} · {project_name} · {now}[/dim]")
-
-        # Stage task (single, replaces itself).
-        self._stage_task = self.progress.add_task(
-            "[bold]Stage[/]", total=1, visible=False
-        )
-
-        # Component progress (if any).
-        self._comp_task = (
-            self.progress.add_task(
-                "[bold cyan]Components[/]",
-                total=total_components if total_components > 0 else None,
-            )
-            if total_components > 0
-            else None
-        )
-
-        self._group = Group(self._status_text, self.progress)
-        self.progress.start()
-        self._show()
+        self._stage_name = pipeline_name
+        self._components = []
+        self._rendered = False
 
     def update_stage(self, stage_name: str, completed: bool = False) -> None:
         """Update the current stage name and mark completed when done."""
         if not self._started:
             return
-        task = self.progress.tasks[self._stage_task]  # type: ignore[index]
-        task.name = f"[bold]Stage: {stage_name}[/]"
-        if completed:
-            task.visible = True
-            self.progress.update(self._stage_task, completed=True)  # type: ignore[arg-type]
+        self._stage_name = stage_name
+        self._rendered = False
         self._show()
 
     def update_component(self, component_id: str, status: str = "processing") -> None:
         """Update per-component status."""
-        if not self._started or self._comp_task is None:
+        if not self._started:
             return
-        task = self.progress.tasks[self._comp_task]  # type: ignore[index]
-        task.name = f"[bold cyan]Components[/]  {component_id} [{status}]"
-        task.total = self.progress.tasks[self._comp_task].total  # type: ignore[index
+        # Find or add the component.
+        comp = next((c for c in self._components if c.get("id") == component_id), None)
+        if comp:
+            comp["status"] = status
+        else:
+            self._components.append({"id": component_id, "status": status})
+        self._rendered = False
         self._show()
 
     def advance_component(self) -> None:
-        """Advance the component progress bar."""
-        if not self._started or self._comp_task is None:
+        """Advance the component progress."""
+        if not self._started:
             return
-        self.progress.advance(self._comp_task)  # type: ignore[arg-type]
+        self._rendered = False
         self._show()
 
     def set_status(self, message: str) -> None:
         """Update the status line."""
         if not self._started:
             return
-        self._status_text = Text(f"[dim]{message}[/dim]")
+        self._rendered = False
         self._show()
 
     def show_output(self, output_path: str | Path) -> None:
         """Show the final output path."""
         if not self._started:
             return
-        self._status_text = Text(
-            f"[green]Output:[/green] [bold]{output_path}[/]"
-        )
-        self._show()
-
-    def show_error(self, error_msg: str) -> None:
-        """Show an error message."""
-        if not self._started:
-            return
-        self._status_text = Text(f"[red]Error:[/red] {error_msg}")
+        self._output_path = output_path
+        self._rendered = False
         self._show()
 
     def _show(self) -> None:
         """Render the current state."""
-        if self._group is None:
+        if not self._started or not self.console:
             return
-        self.console.print(self._group)
+        panel = _render_panel(
+            self._stage_name,
+            self._components,
+            self._output_path,
+        )
+        self.console.print(panel, end="")
+        self.console.print()
+        self._rendered = True
 
     def stop(self) -> None:
         """Clean up."""
         self._started = False
-        if hasattr(self, "progress"):
-            self.progress.stop()

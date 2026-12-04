@@ -272,10 +272,48 @@ def set_mode(
     )
 
 @app.command()
-def analyze(name: str):
+def analyze(
+    name: str,
+    preprocess: bool = typer.Option(
+        True,
+        "--preprocess/--no-preprocess",
+        help="Preprocess the screenshot for better LLM results (default: on).",
+    ),
+    canvas_size: int = typer.Option(
+        1024,
+        "--canvas-size",
+        help="Preprocessing canvas size (default: 1024).",
+    ),
+    contrast: float = typer.Option(
+        1.0,
+        "--contrast",
+        help="Preprocessing contrast enhancement (default: 1.0 = none).",
+    ),
+    no_enhancement: bool = typer.Option(
+        False,
+        "--no-enhancement",
+        help="Skip preprocessing enhancement entirely.",
+    ),
+):
     project = project_path(name)
     manifest = load_project_manifest(project)
     source = source_image_path(project)
+
+    # Preprocess the image for better LLM results (opt-in).
+    use_source = source
+    if preprocess:
+        from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
+
+        processed = get_preprocessed_image(
+            source,
+            project_dir=project,
+            canvas_size=canvas_size,
+            contrast=contrast,
+            no_enhancement=no_enhancement,
+        )
+        if processed is not None:
+            use_source = processed
+
     if manifest.mode_confirmed:
         refs = [
             "prompts/system/base.md",
@@ -300,7 +338,7 @@ def analyze(name: str):
     ui.update_stage("Analyzing screenshot")
     raw, errors = LLMClient().complete_structured(
         bundle.text,
-        image=source,
+        image=use_source,
         schema=_load_schema("analysis"),
         max_retries=int(app_config(ROOT).get("retry_limit", 2)),
     )
@@ -335,7 +373,14 @@ def analyze(name: str):
         print(f"Analysis mode: {manifest.analysis_mode} (already confirmed)")
 
 @app.command()
-def tokens(name: str):
+def tokens(
+    name: str,
+    preprocess: bool = typer.Option(
+        True,
+        "--preprocess/--no-preprocess",
+        help="Preprocess the screenshot for better LLM results (default: on).",
+    ),
+):
     project = project_path(name)
     manifest = load_project_manifest(project)
     if not manifest.mode_confirmed:
@@ -351,6 +396,16 @@ def tokens(name: str):
     if not analysis.exists():
         raise typer.BadParameter("Run analyze first.")
     source = source_image_path(project)
+
+    # Preprocess the image for better LLM results (opt-in).
+    use_source = source
+    if preprocess:
+        from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
+
+        processed = get_preprocessed_image(source, project_dir=project)
+        if processed is not None:
+            use_source = processed
+
     bundle = build_prompt(
         ROOT,
         "prompts/analysis/design-tokens.md",
@@ -373,7 +428,7 @@ def tokens(name: str):
     ui.update_stage("Extracting design tokens")
     raw, errors = client.complete_structured(
         bundle.text,
-        image=source,
+        image=use_source,
         schema=_load_schema("design-tokens"),
         max_retries=int(app_config(ROOT).get("retry_limit", 2)),
     )
@@ -1082,6 +1137,105 @@ def refine(
 
     record_stage(project, "refine", "completed")
     log_stage(project, "refine", "completed", **result)
+
+@app.command()
+def progress(
+    name: str = typer.Argument(..., help="Project name to monitor."),
+    watch: bool = typer.Option(
+        False,
+        "--watch",
+        help="Continuously watch pipeline progress (Ctrl+C to exit).",
+    ),
+):
+    """Monitor a project's pipeline progress in real-time."""
+    from screenshot_to_ui.cli_progress_viewer import (
+        _progress_loop,
+    )
+
+    project = project_path(name)
+    _progress_loop(project, watch=watch)
+
+
+@app.command()
+def preprocess(
+    input: Path = typer.Argument(  # noqa: B008
+        ...,
+        exists=True,
+        readable=True,
+        help="Path to the source image (PNG, JPG, WEBP).",
+    ),
+    output_dir: Path = typer.Option(  # noqa: B008
+        None,
+        "--output-dir",
+        help="Directory to save the processed image and transform metadata.",
+    ),
+    size: int = typer.Option(
+        1024,
+        "--size",
+        help="Output canvas size (default: 1024).",
+    ),
+    contrast: float = typer.Option(
+        1.0,
+        "--contrast",
+        help="Contrast enhancement multiplier (default: 1.0 = none).",
+    ),
+    clahe_clip_limit: float = typer.Option(
+        1.5,
+        "--clahe-clip-limit",
+        help="CLAHE clip limit (default: 1.5).",
+    ),
+    clahe_grid_size: int = typer.Option(
+        8,
+        "--clahe-grid-size",
+        help="CLAHE grid size per axis (default: 8).",
+    ),
+    no_enhancement: bool = typer.Option(
+        False,
+        "--no-enhancement",
+        help="Skip CLAHE and contrast enhancement entirely.",
+    ),
+    no_upscale: bool = typer.Option(
+        False,
+        "--no-upscale",
+        help="Do not upscale images smaller than the canvas.",
+    ),
+):
+    """Preprocess a screenshot for Vision LLM analysis.
+
+    Generates a standardized 1024×1024 square image with a white background,
+    preserving the original aspect ratio, centre-aligned, with optional
+    mild contrast enhancement.
+
+    Outputs:
+    - ``{name}_llm.png`` — the processed 1024×1024 image.
+    - ``{name}_llm.transform.json`` — coordinate transformation metadata.
+
+    The original image is never modified.
+    """
+    from screenshot_to_ui.imaging.preprocessing import preprocess_image
+
+    if output_dir is None:
+        output_dir = input.parent
+
+    result = preprocess_image(
+        input,
+        output_dir=output_dir,
+        canvas_size=size,
+        contrast=contrast,
+        clahe_clip_limit=clahe_clip_limit,
+        clahe_grid_size=(clahe_grid_size, clahe_grid_size),
+        no_enhancement=no_enhancement,
+        no_upscale=no_upscale,
+    )
+
+    print(f"[green]Preprocessed:[/green] {result['output_path']}")
+    print(f"[cyan]Transform:[/cyan] {result['transform_path']}")
+    t = result["transform"]
+    print(f"  Scale: {t['scale']:.6f}")
+    print(f"  Original: {t['original_width']}×{t['original_height']}")
+    print(f"  Scaled: {t['scaled_width']}×{t['scaled_height']}")
+    print(f"  Offset: ({t['offset_x']:.2f}, {t['offset_y']:.2f})")
+
 
 @app.command()
 def export(name: str):

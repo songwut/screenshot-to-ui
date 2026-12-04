@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Geometry Report",
+  "description": "Summary of a geometry refinement run: counts, providers, warnings, input hashes.",
+  "type": "object",
+  "required": ["timestamp", "input_hashes", "counts"],
+  "properties": {
+    "timestamp": { "type": "string", "format": "date-time" },
+    "input_hashes": {
+      "type": "object",
+      "properties": {
+        "source_image": { "type": "string" },
+        "screenshot_analysis": { "type": "string" },
+        "decomposition": { "type": "string" }
+      }
+    },
+    "provider_used": { "type": "string" },
+    "provider_failure": { "type": ["string", "null"] },
+    "opencv_error": { "type": ["string", "null"] },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "cv_candidates": { "type": "integer" },
+        "ocr_candidates": { "type": "integer" },
+        "matched": { "type": "integer" },
+        "rejected": { "type": "integer" },
+        "ambiguous": { "type": "integer" },
+        "llm_results": { "type": "integer" },
+        "validation_passed": { "type": "integer" },
+        "validation_failed": { "type": "integer" },
+        "needs_review": { "type": "integer" }
+      }
+    },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "duration_seconds": { "type": "number" }
+  }
+}

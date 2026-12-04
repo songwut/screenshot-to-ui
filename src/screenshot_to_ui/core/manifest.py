@@ -194,7 +194,7 @@ def save_project_manifest(
 # Stages whose results are derived from the analysis mode.  When the confirmed
 # mode changes, a stage is stale if it completed, failed or is currently
 # running: its normalized output no longer matches the confirmed mode.
-_MODE_DEPENDENT_STAGES = ("tokens", "decompose", "crop", "build", "assemble")
+_MODE_DEPENDENT_STAGES = ("tokens", "decompose", "refine", "crop", "build", "assemble")
 
 # Analysis artifacts whose contents depend on the mode.  The initial screenshot
 # analysis is mode-independent raw geometry and is deliberately kept, so a mode
@@ -204,6 +204,10 @@ _MODE_DEPENDENT_ARTIFACTS = (
     "analysis/design-tokens.raw.txt",
     "analysis/decomposition.json",
     "analysis/decomposition.raw.txt",
+    "analysis/geometry-candidates.json",
+    "analysis/geometry-reconciliation.json",
+    "analysis/geometry-reconciliation.raw.txt",
+    "analysis/geometry-report.json",
     "previews/decomposition.png",
 )
 

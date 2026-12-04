@@ -31,6 +31,7 @@ uv run screenshot-ui new dashboard-001 --input /path/to/reference.png
 Run stages individually:
 
 ```bash
+uv run screenshot-ui preprocess /path/to/screenshot.png
 uv run screenshot-ui analyze dashboard-001
 uv run screenshot-ui set-mode dashboard-001 --mode hybrid
 uv run screenshot-ui decompose dashboard-001
@@ -40,6 +41,15 @@ uv run screenshot-ui build dashboard-001
 uv run screenshot-ui assemble dashboard-001
 uv run screenshot-ui preview dashboard-001
 uv run screenshot-ui status dashboard-001
+```
+
+Preprocess a screenshot before analysis (generates a 1024×1024 square image
+with optional CLAHE enhancement):
+
+```bash
+uv run screenshot-ui preprocess screenshot.png --output-dir ./previews
+uv run screenshot-ui preprocess screenshot.png --size 1024 --contrast 1.2
+uv run screenshot-ui preprocess screenshot.png --no-enhancement --no-upscale
 ```
 
 ## Status
@@ -58,6 +68,7 @@ Implemented:
 | SVG QA | Structural validation, `preview.png` per valid component |
 | Assembly | Layered `output/assembled.svg` + rendered `preview.png` behind a validation gate |
 | Geometry Refinement | OpenCV region detection, OCR (Tesseract / Apple Vision), deterministic pre-match, LLM reconciliation (ID-only), Python-bound geometry calculation, post-refinement validation |
+| Image Preprocessing | 1024×1024 square canvas, white background, aspect-ratio scaling, centre-alignment, optional CLAHE enhancement (luminance-only), coordinate transform metadata, original file never modified |
 
 Still scaffolded (clear blockers until implemented): `tokens`, `qa`, `export`.
 

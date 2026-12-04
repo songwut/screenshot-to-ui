@@ -53,7 +53,19 @@
           "content": { "type": ["string", "null"] },
           "font_size": { "type": ["number", "null"] },
           "color": { "type": ["string", "null"] },
-          "font_weight": { "type": ["string", "integer", "null"] }
+          "font_weight": { "type": ["string", "integer", "null"] },
+          "geometry": {
+            "type": ["object", "null"],
+            "properties": {
+              "proposed_bounds": { "$ref": "#/definitions/bounds" },
+              "refined_bounds": { "$ref": "#/definitions/bounds" },
+              "geometry_status": { "type": ["string", "null"] },
+              "geometry_method": { "type": ["string", "null"] },
+              "geometry_confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+              "matched_candidate_ids": { "type": ["array", "null"], "items": { "type": "string" } },
+              "needs_review": { "type": ["boolean", "null"] }
+            }
+          }
         }
       }
     }

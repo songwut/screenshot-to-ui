@@ -1,0 +1,25 @@
+# Geometry refinement configuration.
+
+refinement:
+  # IoU thresholds for deterministic matching.
+  text_iou_threshold: 0.5
+  container_iou_threshold: 0.7
+
+  # Confidence threshold below which a component gets needs_review.
+  confidence_threshold: 0.3
+
+  # Maximum margin (pixels) for keep_initial_with_margin.
+  max_margin: 16
+
+  # Maximum image dimension for detection (larger images are resized).
+  max_detection_dimension: 1920
+
+  # Whether to normalise coordinates to [0, 1] post-refinement.
+  normalise_coordinates: true
+
+  # Grid unit for DESIGN mode snap recommendations.
+  grid_unit: 8
+
+ocr:
+  # Provider selection: "auto", "apple_vision", "tesseract", "paddle".
+  provider: "auto"
