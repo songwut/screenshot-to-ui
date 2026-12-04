@@ -693,7 +693,7 @@ def detect_screens(
         )
         # Determine screen type from aspect ratio.
         aspect = polygon.width / max(polygon.height, 1)
-        if aspect < 0.6:
+        if aspect < 3.0:
             screen_type = "mobile"
         elif aspect < 1.5:
             screen_type = "tablet"
