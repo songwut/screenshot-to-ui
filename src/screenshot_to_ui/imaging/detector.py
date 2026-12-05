@@ -17,7 +17,7 @@ import numpy as np
 from screenshot_to_ui.providers.ocr.base import OCRText
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class CVCandidate:
     """A candidate region detected by OpenCV."""
 
@@ -114,12 +114,23 @@ def detect_regions(
         )
 
         min_area = 400  # pixels in resized image
+        image_h, image_w = resized.shape[:2]
         for cnt in contours:
             area = cv2.contourArea(cnt)
             if area < min_area:
                 continue
 
             x, y, cw, ch = cv2.boundingRect(cnt)
+
+            # Skip contours that touch two or more image edges —
+            # these are background regions, not UI elements.
+            touches_left = x <= 5
+            touches_top = y <= 5
+            touches_right = x + cw >= image_w - 5
+            touches_bottom = y + ch >= image_h - 5
+            edge_count = sum([touches_left, touches_top, touches_right, touches_bottom])
+            if edge_count >= 2:
+                continue
             aspect = cw / max(ch, 1)
 
             # Estimate corner radius from contour approximation.
@@ -177,6 +188,15 @@ def detect_regions(
                 int(stats[i, cv2.CC_STAT_AREA]),
             )
             if area < min_area:
+                continue
+
+            # Skip connected components touching 2+ image edges (background).
+            # Centroids are center-of-mass; compute bounding-box edges from stats.
+            comp_left = int(cx - cw / 2)
+            comp_top = int(cy - ch / 2)
+            comp_right = int(cx + cw / 2)
+            comp_bottom = int(cy + ch / 2)
+            if sum([comp_left <= 5, comp_top <= 5, comp_right >= image_w - 5, comp_bottom >= image_h - 5]) >= 2:
                 continue
 
             candidate_counter += 1

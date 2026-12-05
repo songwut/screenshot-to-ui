@@ -28,6 +28,7 @@ from screenshot_to_ui.config.loader import find_repo_root
 from screenshot_to_ui.engine.matching import (
     MatchingReport,
     match_candidates_to_components,
+    get_all_candidates_for_llm,
 )
 from screenshot_to_ui.engine.reconciliation import ReconciliationResult
 from screenshot_to_ui.engine.validation import ValidationReport, validate_all_components
@@ -93,14 +94,52 @@ def run_refinement(
     except Exception:  # noqa: S110,BLE001
         pass  # config missing is non-fatal
 
-    # --- Detect: OpenCV ---
-    cv_candidates, _, cv_error = detect_regions(source, scale_factor=1.0)
+    # --- Detect: OpenCV on PREPROCESSED image, then transform to original space ---
+    # CV must detect on the SAME image that LLM sees (preprocessed) so the
+    # boxes are on the same content.  Then transform coordinates back to
+    # original-image space using the same transform metadata.
+    preprocessed = project_dir / "source" / "preprocessed.png"
+    transform_path = project_dir / "analysis" / "preprocessed.transform.json"
+    transform = None
+    if transform_path.is_file():
+        transform = json.loads(transform_path.read_text(encoding="utf-8"))
 
-    # --- Detect: OCR ---
-    ocr_provider, ocr_failure = create_ocr_provider(provider, geometry_cfg.get("ocr", {}))
-    ocr_texts: list[OCRText] = []
-    if ocr_provider is not None:
-        ocr_texts = ocr_provider.detect_text(source)
+    # Use preprocessed image (1024×1024) for detection.
+    detect_source = preprocessed if preprocessed.is_file() else source
+    scale_factor = 1.0
+    if transform:
+        scale_factor = 1.0 / transform.get("scale", 1.0)
+
+    cv_candidates, _, cv_error = detect_regions(detect_source, scale_factor=scale_factor)
+
+    # Transform CV boxes from preprocessed space to original space.
+    # Keep original proportions — do NOT clamp to image bounds.
+    # Clamping is applied only when drawing the preview (not to the data).
+    if transform:
+        scale = transform.get("scale", 1.0)
+        offset_x = transform.get("offset_x", 0.0)
+        offset_y = transform.get("offset_y", 0.0)
+        for cv in cv_candidates:
+            cv.x = (cv.x - offset_x) / scale
+            cv.y = (cv.y - offset_y) / scale
+            cv.width = cv.width / scale
+            cv.height = cv.height / scale
+
+    # --- Detect: OCR (disabled — moved to later component focus stage) ---
+    # ocr_provider, ocr_failure = create_ocr_provider(provider, geometry_cfg.get("ocr", {}))
+    # ocr_texts: list[OCRText] = []
+    # if ocr_provider is not None:
+    #     ocr_texts = ocr_provider.detect_text(source)
+    ocr_texts: list[OCRText] = []  # placeholder — OCR disabled until component focus stage
+
+    # --- Generate detection previews ---
+    from screenshot_to_ui.imaging.preview import (
+        draw_opencv_preview,
+    )
+
+    preview_dir = project_dir / "previews"
+    # OpenCV-only preview (coordinates now aligned to original image).
+    draw_opencv_preview(source, cv_candidates, preview_dir / "opencv-detection.png")
 
     # --- Deterministic pre-match ---
     match_report: MatchingReport = match_candidates_to_components(
@@ -115,9 +154,10 @@ def run_refinement(
     )
 
     # --- LLM reconciliation (optional) ---
+    # Call LLM for ALL components (not just ambiguous) — let LLM group CV boxes.
     llm_results: list[ReconciliationResult] = []
     llm_raw_output = ""
-    if use_llm and match_report.ambiguous:
+    if use_llm:
         llm_results, llm_raw_output = _run_llm_reconciliation(
             project_dir, manifest, components, match_report.ambiguous,
             cv_candidates, ocr_texts, geometry_cfg,
@@ -148,27 +188,56 @@ def run_refinement(
     _write_report(
         report_path,
         source_hash, analysis_hash, decomp_hash,
-        provider, ocr_failure, cv_error,
+        provider, None, cv_error,  # ocr_failure: None (OCR disabled)
         match_report, llm_results, validation_report,
     )
 
     # --- Update decomposition.json with refined bounds ---
     _update_decomposition(project_dir, refined_components)
 
+    # --- Regenerate decomposition.png with CV boxes ---
+    # The decomposition preview should show both LLM components and
+    # OpenCV detections side by side for comparison.
+    decomposition_file = project_dir / "analysis" / "decomposition.json"
+    if decomposition_file.is_file():
+        decomposition_data = json.loads(decomposition_file.read_text(encoding="utf-8"))
+        components_list = decomposition_data.get("components", [])
+
+        # Build combined list: LLM components + CV candidates.
+        combined: list[dict] = list(components_list)
+        for cv in cv_candidates:
+            combined.append(
+                {
+                    "id": cv.candidate_id,
+                    "type": cv.label,
+                    "source_layout_bounds": [
+                        float(cv.x), float(cv.y),
+                        float(cv.width), float(cv.height),
+                    ],
+                }
+            )
+
+        # Regenerate decomposition preview with combined data.
+        from screenshot_to_ui.imaging.preview import draw_decomposition_preview
+
+        draw_decomposition_preview(
+            source, combined, preview_dir / "decomposition.png"
+        )
+
     return {
         "candidates_path": str(candidates_path),
         "reconciliation_path": str(reconciliation_path),
         "report_path": str(report_path),
         "cv_count": len(cv_candidates),
-        "ocr_count": len(ocr_texts),
+        "ocr_count": 0,  # OCR disabled
         "matched_count": len(match_report.matched),
         "ambiguous_count": len(match_report.ambiguous),
         "llm_results_count": len(llm_results),
         "validation_passed": validation_report.passed,
         "validation_failed": len(validation_report.failed),
         "needs_review": validation_report.needs_review_count,
-        "provider_used": ocr_provider.PROVIDER_NAME if ocr_provider else "none",
-        "provider_failure": ocr_failure,
+        "provider_used": "opencv",  # OCR disabled until component focus stage
+        "provider_failure": None,  # OCR disabled
     }
 
 
@@ -329,21 +398,20 @@ def _run_llm_reconciliation(
     cv_candidates: list[CVCandidate],
     ocr_texts: list[OCRText],
     geometry_cfg: dict,
-) -> list[ReconciliationResult]:
-    """Run LLM reconciliation on ambiguous cases.
+) -> tuple[list[ReconciliationResult], str]:
+    """Run LLM reconciliation on ALL components (not just ambiguous).
 
-    Builds a prompt with ambiguous components + candidates, calls LLM with
+    Builds a prompt with ALL CV candidates + ALL components, calls LLM with
     schema validation + correction loop, then validates each response through
     Python (rejects if coordinates leaked).
 
-    Returns a list of ReconciliationResult (LLM responses validated by Python).
+    Returns (results, raw_output) — raw_output is the LLM text for debugging.
     """
     from screenshot_to_ui.engine.reconciliation import validate_llm_response
     from screenshot_to_ui.engines.llm_client import LLMClient
     from screenshot_to_ui.engines.prompts import build_prompt
 
-    if not ambiguous:
-        return []
+    # Even if no ambiguous components, still call LLM to group CV boxes.
 
     # Build the LLM prompt.
     root = find_repo_root()
@@ -360,58 +428,18 @@ def _run_llm_reconciliation(
     except FileNotFoundError:
         prompt_bundle = None
 
-    # Build candidate context for the prompt.
-    candidate_info = []
-    for cv in cv_candidates:
-        candidate_info.append(
-            {
-                "id": cv.candidate_id,
-                "label": cv.label,
-                "x": round(cv.x, 2),
-                "y": round(cv.y, 2),
-                "width": round(cv.width, 2),
-                "height": round(cv.height, 2),
-                "area": round(cv.area, 2),
-                "aspect_ratio": round(cv.aspect_ratio, 2),
-                "confidence": round(cv.confidence, 2),
-            }
-        )
-    for idx, ocr in enumerate(ocr_texts):
-        candidate_info.append(
-            {
-                "id": f"ocr_{idx + 1:03d}",
-                "text": ocr.text[:50],
-                "x": round(ocr.x, 2),
-                "y": round(ocr.y, 2),
-                "width": round(ocr.width, 2),
-                "height": round(ocr.height, 2),
-                "confidence": round(ocr.confidence, 2),
-            }
-        )
-
-    # Build ambiguous component context.
-    ambiguous_list = []
-    for match in ambiguous:
-        comp = next((c for c in components if c.get("id") == match.component_id), None)
-        if comp:
-            ambiguous_list.append(
-                {
-                    "component_id": match.component_id,
-                    "name": comp.get("name", ""),
-                    "type": comp.get("type", ""),
-                    "source_layout_bounds": comp.get("source_layout_bounds"),
-                    "parent_id": comp.get("parent_id"),
-                    "match_reasons": match.reasons,
-                    "match_scores": match.scores,
-                }
-            )
+    # Build ALL candidates and components for LLM grouping (many-to-one).
+    all_components, all_cv, all_ocr = get_all_candidates_for_llm(
+        components, cv_candidates, ocr_texts,
+        manifest.source.width, manifest.source.height,
+    )
 
     # Add candidate info to prompt.
-    candidates_text = json.dumps(candidate_info, ensure_ascii=False)
-    ambiguous_text = json.dumps(ambiguous_list, ensure_ascii=False)
+    candidates_text = json.dumps(all_cv + all_ocr, ensure_ascii=False)
+    components_text = json.dumps(all_components, ensure_ascii=False)
 
     prompt_text = prompt_bundle.text if prompt_bundle else ""
-    prompt_text += f"\n\n## Available Candidates\n{candidates_text}\n\n## Ambiguous Components\n{ambiguous_text}\n\n"
+    prompt_text += f"\n\n## All OpenCV Candidates ({len(all_cv)} total)\n{candidates_text}\n\n## All Existing Components ({len(all_components)} total)\n{components_text}\n\n"
     prompt_text += "Return only the JSON document described by the task."
 
     # Call LLM.
@@ -426,7 +454,7 @@ def _run_llm_reconciliation(
 
     max_retries = int(geometry_cfg.get("max_retries", 2))
 
-    print(f"[blue]Calling LLM with {len(ambiguous)} ambiguous components...[/blue]")
+    print(f"[blue]Calling LLM with {len(all_components)} components, {len(all_cv)} CV candidates...[/blue]")
     raw, errors = client.complete_structured(
         prompt_text,
         image=source,

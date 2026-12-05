@@ -66,6 +66,7 @@ ALLOWED_ACTIONS = {
     "snap_to_cv",
     "snap_to_ocr",
     "union_boxes",
+    "group_cv_boxes",
     "keep_initial",
     "keep_initial_with_margin",
     "manual_review",
@@ -159,6 +160,9 @@ def validate_llm_response(
     elif action == "snap_to_ocr":
         computed = _snap_to_candidate(candidate_ids, ocr_texts, proposed_box)
     elif action == "union_boxes":
+        computed = _union_with_candidates(candidate_ids, cv_candidates, ocr_texts, proposed_box)
+    elif action == "group_cv_boxes":
+        # Group multiple CV boxes into one component — compute union of all listed boxes.
         computed = _union_with_candidates(candidate_ids, cv_candidates, ocr_texts, proposed_box)
     elif action in ("manual_review", "no_match"):
         computed = proposed_box

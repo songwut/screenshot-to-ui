@@ -184,11 +184,11 @@ def candidate_similarity(
     Returns a dict with: iou, center_dist_normalised, area_ratio, aspect_diff.
     """
     c_box = bounds_from_cv(candidate)
+    denom = max(c_box.width, c_box.height) or 1  # avoid division by zero
+    area_denom = max(text_box.area, c_box.area) or 1
     return {
         "iou": compute_iou(text_box, c_box),
-        "center_dist_normalised": center_distance(text_box, c_box)
-        / max(c_box.width, c_box.height),
-        "area_ratio": min(text_box.area, c_box.area)
-        / max(text_box.area, c_box.area),
+        "center_dist_normalised": center_distance(text_box, c_box) / denom,
+        "area_ratio": min(text_box.area, c_box.area) / area_denom,
         "aspect_diff": abs(text_box.aspect_ratio - candidate.aspect_ratio),
     }

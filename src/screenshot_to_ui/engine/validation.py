@@ -79,7 +79,8 @@ def validate_refined_component(
     needs_review = False
 
     # Get refined bounds (or fall back to proposed).
-    refined = component.get("refined_layout_bounds")
+    geometry = component.get("geometry", {})
+    refined = geometry.get("refined_bounds")
     if refined is not None and isinstance(refined, list):
         box = Bounds.from_list(refined)
     else:

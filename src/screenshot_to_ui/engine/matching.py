@@ -170,6 +170,65 @@ def match_candidates_to_components(
     return report
 
 
+def get_all_candidates_for_llm(
+    components: list[dict],
+    cv_candidates: list[CVCandidate],
+    ocr_texts: list[OCRText],
+    canvas_width: int,
+    canvas_height: int,
+) -> tuple[list[dict], list[dict]]:
+    """Return ALL components and ALL candidates for LLM grouping.
+
+    Unlike match_candidates_to_components which filters by IoU threshold,
+    this returns every component and every candidate so the LLM can
+    group CV boxes into logical components (many-to-one).
+    """
+    # Build component list with bounds.
+    comp_list = []
+    for comp in components:
+        comp_id = comp.get("id")
+        layout = comp.get("source_layout_bounds")
+        if layout is not None:
+            box = Bounds.from_list(layout if isinstance(layout, list) else [layout.get("x",0), layout.get("y",0), layout.get("width",0), layout.get("height",0)])
+            comp_list.append({
+                "id": comp_id,
+                "type": comp.get("type", ""),
+                "source_layout_bounds": [box.x, box.y, box.width, box.height],
+                "parent_id": comp.get("parent_id"),
+                "children": comp.get("children", []),
+            })
+
+    # Build candidate list with coordinates.
+    cv_list = []
+    for cv in cv_candidates:
+        cv_list.append({
+            "id": cv.candidate_id,
+            "label": cv.label,
+            "x": round(cv.x, 2),
+            "y": round(cv.y, 2),
+            "width": round(cv.width, 2),
+            "height": round(cv.height, 2),
+            "area": round(cv.area, 2),
+            "aspect_ratio": round(cv.aspect_ratio, 2),
+            "confidence": round(cv.confidence, 2),
+            "dominant_color": cv.dominant_fill_color,
+        })
+
+    ocr_list = []
+    for idx, ocr in enumerate(ocr_texts):
+        ocr_list.append({
+            "id": f"ocr_{idx + 1:03d}",
+            "text": ocr.text[:50],
+            "x": round(ocr.x, 2),
+            "y": round(ocr.y, 2),
+            "width": round(ocr.width, 2),
+            "height": round(ocr.height, 2),
+            "confidence": round(ocr.confidence, 2),
+        })
+
+    return comp_list, cv_list, ocr_list
+
+
 def _classify_by_hierarchy(result: MatchResult, by_id: dict[str, dict]) -> MatchResult:
     """Refine classification based on parent/child hierarchy."""
     if result.category != "ambiguous":

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from PIL import Image
@@ -13,6 +14,9 @@ from screenshot_to_ui.core.manifest import (
 from screenshot_to_ui.core.tracker import log_event
 
 # Canonical per-project layout (docs/project-structure.md).
+# Unified structure: every project (single or multi-screen) has a screens/
+# directory.  Single-screen projects have exactly one screen_001/ folder;
+# multi-screen projects have screen_001/, screen_002/, etc.
 PROJECT_DIRS = [
     "source",
     "analysis",
@@ -22,6 +26,7 @@ PROJECT_DIRS = [
     "output/exports",
     "previews",
     "logs",
+    "screens/screen_001",
 ]
 
 
@@ -76,6 +81,13 @@ def create_project(
     target = project / "source" / filename
     target.write_bytes(source.read_bytes())
 
+    # Unified screen structure: copy source as screen_001 for single-screen.
+    # Multi-screen projects (via detect) will replace these with actual crops.
+    screen_crop = project / "screens" / "screen_001" / "original-crop.png"
+    screen_rect = project / "screens" / "screen_001" / "rectified.png"
+    shutil.copy2(source, screen_crop)
+    shutil.copy2(source, screen_rect)
+
     (project / "logs" / "pipeline.jsonl").touch()
     (project / "logs" / "events.jsonl").touch()
 
@@ -108,7 +120,20 @@ def create_project(
 
 
 def source_image_path(project_dir: Path) -> Path:
+    """Return the source image path for pipeline commands.
+
+    Prefers the rectified image from the unified screen structure
+    (``screens/screen_001/rectified.png``) when it exists and differs
+    from the original source.  Falls back to the manifest's source file
+    for backward compatibility.
+    """
     from screenshot_to_ui.core.manifest import load_project_manifest
 
     manifest = load_project_manifest(project_dir)
+    rectified = project_dir / "screens" / "screen_001" / "rectified.png"
+    if rectified.is_file():
+        # If the rectified image differs from the source, use it.
+        source = project_dir / "source" / manifest.source.filename
+        if rectified.resolve() != source.resolve():
+            return rectified
     return project_dir / "source" / manifest.source.filename

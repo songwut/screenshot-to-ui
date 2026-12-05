@@ -280,9 +280,9 @@ def analyze(
         help="Preprocess the screenshot for better LLM results (default: on).",
     ),
     canvas_size: int = typer.Option(
-        1024,
+        0,  # 0 = use config default
         "--canvas-size",
-        help="Preprocessing canvas size (default: 1024).",
+        help="Preprocessing canvas size (default: from config, currently 1024).",
     ),
     contrast: float = typer.Option(
         1.0,
@@ -299,8 +299,12 @@ def analyze(
     manifest = load_project_manifest(project)
     source = source_image_path(project)
 
+    # Resolve canvas_size from config (default 1024).
+    if canvas_size <= 0:
+        canvas_size = int(app_config(ROOT).get("canvas_size", 1024))
+
     # Preprocess the image for better LLM results (always on).
-    # The LLM always receives a 1024×1024 square canvas (1:1 aspect ratio).
+    # The LLM always receives a {canvas_size}×{canvas_size} square canvas (1:1 aspect ratio).
     # Coordinates in the output must be expressed in the preprocessed canvas
     # pixel space, not the original image dimensions.
     from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
@@ -426,9 +430,10 @@ def tokens(
     # Preprocess the image for better LLM results (always on).
     from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
 
-    processed = get_preprocessed_image(source, project_dir=project)
+    canvas_size = int(app_config(ROOT).get("canvas_size", 1024))
+    processed = get_preprocessed_image(source, project_dir=project, canvas_size=canvas_size)
     # Always use the preprocessed image (even if it returns None,
-    # fall back to source).  The LLM always sees a 1024×1024 canvas.
+    # fall back to source).  The LLM always sees a {canvas_size}×{canvas_size} canvas.
     use_source = processed if processed is not None else source
 
     bundle = build_prompt(
@@ -672,7 +677,11 @@ def crop(
             continue
 
         bounds = spec["source_crop_bounds"]
+        if isinstance(bounds, dict):
+            bounds = [bounds["x"], bounds["y"], bounds["width"], bounds["height"]]
         visual = spec.get("source_visual_bounds") or spec["source_layout_bounds"]
+        if isinstance(visual, dict):
+            visual = [visual["x"], visual["y"], visual["width"], visual["height"]]
         crop_meta = crop_component(
             source,
             component_dir / "source.png",
@@ -740,9 +749,40 @@ def crop(
         )
         created += 1
 
+    # Draw decomposition preview: LLM components + OpenCV CV boxes.
+    from screenshot_to_ui.imaging.preview import (
+        draw_decomposition_preview,
+        draw_opencv_preview,
+    )
+
+    decomposition_file = project / "analysis" / "decomposition.json"
+    if not decomposition_file.exists():
+        raise typer.BadParameter("Run decompose first.")
+    decomposition = json.loads(decomposition_file.read_text(encoding="utf-8"))
+
+    # Load CV candidates if they exist.
+    candidates_file = project / "analysis" / "geometry-candidates.json"
+    cv_candidates: list = []
+    if candidates_file.exists():
+        candidates_data = json.loads(candidates_file.read_text(encoding="utf-8"))
+        cv_candidates = candidates_data.get("candidates", [])
+
+    # Build combined components list: LLM components + CV candidates.
+    combined_components = list(decomposition.get("components", []))
+    for cv in cv_candidates:
+        x, y, w, h = cv.get("x"), cv.get("y"), cv.get("width"), cv.get("height")
+        if all(v is not None for v in (x, y, w, h)):
+            combined_components.append(
+                {
+                    "id": cv.get("candidate_id", ""),
+                    "type": cv.get("label", "other"),
+                    "source_layout_bounds": [float(x), float(y), float(w), float(h)],
+                }
+            )
+
     preview = draw_decomposition_preview(
         source,
-        decomposition.get("components", []),
+        combined_components,
         project / "previews" / "decomposition.png",
     )
     record_stage(project, "crop", "completed")
@@ -1130,6 +1170,9 @@ def refine(
             "Run decompose first (refinement consumes the decomposition)."
         )
 
+    # Get geometry config (includes canvas_size from app config).
+    geometry_cfg = app_config(ROOT).copy()
+
     analysis = project / "analysis" / "screenshot-analysis.json"
     decomposition = project / "analysis" / "decomposition.json"
     if not analysis.exists():
@@ -1338,29 +1381,35 @@ def detect(
         input, project_path, min_screen_area_ratio=0.03
     )
 
-    print(f"[green]Detected {result.screen_count} screens:[/green]")
-    for s in result.screens:
-        status = "extracted" if s.extracted else "failed"
+    if result.screen_count == 0:
+        # Single image: no extraction needed, keep the placeholder.
+        rectified = project_path / "screens" / "screen_001" / "rectified.png"
         print(
-            f"  {s.screen_id}: {s.screen_type} "
-            f"(conf={s.detection_confidence:.3f}, "
-            f"rotation={s.rotation_estimate:.2f}°) "
-            f"[{status}]"
+            "[yellow]No screens detected — single image, no extraction needed.[/yellow]"
         )
-        if s.extracted:
-            crop = project_path / "screens" / s.screen_id / "original-crop.png"
-            rect = project_path / "screens" / s.screen_id / "rectified.png"
+        print(f"[yellow]Using placeholder:[/yellow] {rectified}")
+    else:
+        print(f"[green]Detected {result.screen_count} screens:[/green]")
+        for s in result.screens:
+            status = "extracted" if s.extracted else "failed"
             print(
-                f"    Crop: {crop.exists()}, "
-                f"Rectified: {rect.exists()}"
+                f"  {s.screen_id}: {s.screen_type} "
+                f"(conf={s.detection_confidence:.3f}, "
+                f"rotation={s.rotation_estimate:.2f}°) "
+                f"[{status}]"
             )
+            if s.extracted:
+                crop = project_path / "screens" / s.screen_id / "original-crop.png"
+                rect = project_path / "screens" / s.screen_id / "rectified.png"
+                print(
+                    f"    Crop: {crop.exists()}, "
+                    f"Rectified: {rect.exists()}"
+                )
+
+        manifest = result.save(project_path)
+        print(f"[green]Manifest:[/green] {manifest}")
 
     return result
-    t = result["transform"]
-    print(f"  Scale: {t['scale']:.6f}")
-    print(f"  Original: {t['original_width']}×{t['original_height']}")
-    print(f"  Scaled: {t['scaled_width']}×{t['scaled_height']}")
-    print(f"  Offset: ({t['offset_x']:.2f}, {t['offset_y']:.2f})")
 
 
 @app.command()
