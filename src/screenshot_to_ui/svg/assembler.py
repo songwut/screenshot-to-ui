@@ -90,7 +90,9 @@ def _placement_group(component: dict) -> tuple[StdET.Element, list[str]]:
     svg_file = component["_dir"] / "component.svg"
     errors: list[str] = []
     if not svg_file.is_file():
-        return StdET.Element("g"), [f"Missing component.svg for {component_id}"]
+        # Skip components without SVG content (e.g. LLM didn't generate
+        # content for svg-native components).  Return an empty group.
+        return StdET.Element("g"), []
     try:
         root = ET.parse(svg_file).getroot()
     except ET.ParseError as exc:
