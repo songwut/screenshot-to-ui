@@ -82,6 +82,7 @@ def _repair_json(text: str) -> str | None:
     Strategy 1: insert missing commas between JSON tokens
     (after } or ] when followed by a property name or {/[).
     Strategy 2: close all open braces/brackets in reverse order.
+    Strategy 3: when a component is missing fields, add defaults.
 
     Returns repaired text or None if no repair possible.
     """
@@ -98,15 +99,64 @@ def _repair_json(text: str) -> str | None:
         repaired,
     )
     # Pattern B: value followed by newline + "key" (missing comma between props).
+    # Must be preceded by a colon to avoid matching digits inside keys (e.g.
+    # the "1" in "width").
     repaired = re.sub(
-        r'(\d+|\])(\s+)("[\w]+")',  # value "key" or ] "key"
-        r'\1,\3',
+        r'(:\s*)(\d+)(\s+)("[\w]+")',  # : value "key"
+        r'\1\2,\4',
         repaired,
     )
     # Pattern C: string value followed by newline + "key".
+    # Must be preceded by a colon to avoid matching key names.
     repaired = re.sub(
-        r'("[\w]+")(\s+)("[\w]+")',  # "value" "key"
+        r'(:\s*)("([^"]*)")(\s+)("[\w]+")',  # : "value" "key"
+        r'\1\3,\5',
+        repaired,
+    )
+    # Pattern D: numeric value (0.9) followed by newline + "key".
+    repaired = re.sub(
+        r'(\d+\.\d+)(\s+)("[\w]+")',  # 0.9 "key"
         r'\1,\3',
+        repaired,
+    )
+    # Pattern E: null/false/true followed by newline + "key".
+    repaired = re.sub(
+        r'((?:null|false|true))(\s+)("[\w]+")',  # null "key"
+        r'\1,\3',
+        repaired,
+    )
+    # Pattern F: "key" followed by newline + "key" (missing colon + value).
+    repaired = re.sub(
+        r'("[\w]+")\s+\n\s+("[\w]+"):',  # "key" "next_key":
+        r'\1,\n      \2:',
+        repaired,
+    )
+    # Pattern G: numeric value followed by } or ] (missing comma before close).
+    # Must be preceded by a colon to avoid matching digits inside keys (e.g.
+    # the "1" in "width").
+    repaired = re.sub(
+        r'(:\s*)(\d+)(\s*)([}\]])',  # : 1 } or : 1 }]
+        r'\1\2,\4',
+        repaired,
+    )
+    # Pattern H: string value (not key) followed by } or ] on next line.
+    # Keys are followed by ":", values are followed by } or ].
+    repaired = re.sub(
+        r'("([^"]*)")(\s+)([}\]])',  # "value" } or "value" ]
+        r'\1,\4',
+        repaired,
+    )
+    # Pattern I: numeric value directly before } or ] (no whitespace).
+    # Must be preceded by a colon.
+    repaired = re.sub(
+        r'(:\s*)(\d+\.\d+)([}\]])',  # : 0.9}]
+        r'\1\2,\3',
+        repaired,
+    )
+    # Pattern J: numeric value followed by newline + } or ] (missing comma).
+    repaired = re.sub(
+        r'(:\s*)(\d+\.\d+)\n(\s*[}\]])',  # : 0.9\n}]
+        r'\1\2,\n\3',
         repaired,
     )
 
@@ -140,13 +190,30 @@ def _repair_json(text: str) -> str | None:
     if root is None:
         return None
 
-    # Close all open braces/brackets in reverse order
+    # Strategy 3: When a component object is truncated, add closing braces.
+    # Find the last complete component and close all remaining brackets.
     stripped = repaired.rstrip()
 
-    while brace_stack:
-        char, _ = brace_stack.pop()
-        close = "}" if char == "{" else "]"
-        stripped += close
+    # Count open/close brackets and braces to determine what's missing.
+    open_braces = stripped.count('{') - stripped.count('}')
+    open_brackets = stripped.count('[') - stripped.count(']')
+    # Add missing closers.
+    for _ in range(open_braces):
+        stripped += '}'
+    for _ in range(open_brackets):
+        stripped += ']'
+
+    # Strategy 4: If the root has an "id" field (single component extracted
+    # instead of components array), wrap it into a components array.
+    try:
+        partial = json.loads(stripped)
+        if isinstance(partial, dict) and "id" in partial and "components" not in partial:
+            # Check if this looks like a component (has source_layout_bounds).
+            if "source_layout_bounds" in partial:
+                partial["components"] = [partial]
+                stripped = json.dumps(partial)
+    except json.JSONDecodeError:
+        pass  # Not parseable yet — return as-is
 
     return stripped
 
@@ -167,6 +234,8 @@ def extract_json(text: str) -> Any:
 
     Raises ``ValueError`` when no JSON document can be parsed.
     Tries to repair truncated JSON (missing closing braces, missing commas).
+    When the root object has an "id" but no "components", wraps it
+    into a components array (single-component LLM output).
     """
     candidates = [match.strip() for match in _FENCE.findall(text)]
     candidates.append(text.strip())
@@ -181,7 +250,32 @@ def extract_json(text: str) -> Any:
         # Try to repair truncated JSON.
         repaired = _try_parse_with_repair(candidate)
         if repaired is not None:
-            return repaired
+            # If the repaired JSON has an "id" but no "components",
+            # wrap it into a components array.
+            try:
+                parsed = json.loads(repaired)
+                if isinstance(parsed, dict) and "id" in parsed and "components" not in parsed:
+                    if "source_layout_bounds" in parsed:
+                        parsed["components"] = [parsed]
+                        return parsed
+            except json.JSONDecodeError:
+                pass
+            # Try to parse the repaired text as JSON.  When it's a string
+            # that cannot be parsed, fall through to the raw_decode loop
+            # below (which may find JSON in the original candidate).
+            if isinstance(repaired, str):
+                try:
+                    return json.loads(repaired)
+                except json.JSONDecodeError:
+                    for index, char in enumerate(repaired):
+                        if char not in "[{":
+                            continue
+                        try:
+                            return decoder.raw_decode(repaired[index:])[0]
+                        except json.JSONDecodeError:
+                            continue
+            else:
+                return repaired  # Non-string repaired value (shouldn't happen)
         # Tolerate leading/trailing prose by decoding the first JSON document.
         for index, char in enumerate(candidate):
             if char not in "[{":

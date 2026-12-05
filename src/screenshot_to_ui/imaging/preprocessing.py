@@ -359,6 +359,8 @@ def get_preprocessed_image(
     """Return the preprocessed image path, or the source if preprocessing is skipped.
 
     Caches results by source path to avoid re-processing unchanged files.
+    When ``project_dir`` is given, saves the preprocessed image to
+    ``project_dir/source/preprocessed.png`` (the 1024×1024 1:1 square canvas).
     """
     resolved = str(Path(source_path).resolve())
     cache_key = f"{resolved}:{json.dumps(kwargs, sort_keys=True)}"
@@ -368,6 +370,12 @@ def get_preprocessed_image(
         cached_path = Path(cached["output_path"])
         if cached_path.exists() and Path(source_path).stat().st_mtime <= cached_path.stat().st_mtime:
             return cached_path
+
+    if project_dir is not None:
+        source_path = Path(source_path)
+        kwargs["output_path"] = (
+            project_dir / "source" / "preprocessed.png"
+        )
 
     result = preprocess_image(source_path, **kwargs)
     _preprocessed_cache[cache_key] = result
