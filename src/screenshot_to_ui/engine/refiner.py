@@ -154,14 +154,10 @@ def run_refinement(
     )
 
     # --- LLM reconciliation (optional) ---
-    # Call LLM for ALL components (not just ambiguous) — let LLM group CV boxes.
+    # Skip LLM grouping — show raw CV boxes only.
+    # LLM is not called for grouping or snapping.
     llm_results: list[ReconciliationResult] = []
     llm_raw_output = ""
-    if use_llm:
-        llm_results, llm_raw_output = _run_llm_reconciliation(
-            project_dir, manifest, components, match_report.ambiguous,
-            cv_candidates, ocr_texts, geometry_cfg,
-        )
 
     # --- Build refined components ---
     refined_components = _apply_results(

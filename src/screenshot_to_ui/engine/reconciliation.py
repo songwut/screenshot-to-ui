@@ -66,7 +66,6 @@ ALLOWED_ACTIONS = {
     "snap_to_cv",
     "snap_to_ocr",
     "union_boxes",
-    "group_cv_boxes",
     "keep_initial",
     "keep_initial_with_margin",
     "manual_review",
