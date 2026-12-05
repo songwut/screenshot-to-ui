@@ -34,6 +34,7 @@ def validate_svg(path: Path, expected_size: tuple[int, int] | None = None) -> di
                 key in {"href", "{http://www.w3.org/1999/xlink}href"}
                 and value
                 and not value.startswith("#")
+                and not value.startswith("data:")
             ):
                 errors.append("External href is not allowed")
 

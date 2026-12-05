@@ -98,10 +98,15 @@ def _placement_group(component: dict) -> tuple[StdET.Element, list[str]]:
     except ET.ParseError as exc:
         return StdET.Element("g"), [f"{component_id}: XML parse failed: {exc}"]
 
-    bounds = component.get("source_layout_bounds") or []
-    if len(bounds) != 4:
-        return StdET.Element("g"), [f"{component_id}: missing source_layout_bounds"]
-    width, height = round(bounds[2]), round(bounds[3])
+    layout = component.get("source_layout_bounds") or []
+    visual = component.get("source_visual_bounds") or layout
+    if len(visual) != 4:
+        return StdET.Element("g"), [f"{component_id}: missing source_visual_bounds"]
+    # Use visual_bounds (1024 canvas space) for SVG validation,
+    # because the crop produces SVGs in canvas pixel coordinates.
+    width, height = int(visual[2]), int(visual[3])
+    # Layout bounds (original space) for the translate position.
+    lx, ly = round(layout[0]), round(layout[1]) if len(layout) == 4 else (0, 0)
     validation = validate_svg(svg_file, expected_size=(width, height))
     if not validation["valid"]:
         errors.extend(f"{component_id}: {error}" for error in validation["errors"])
@@ -110,7 +115,7 @@ def _placement_group(component: dict) -> tuple[StdET.Element, list[str]]:
     group = StdET.Element(
         "g",
         {
-            "transform": f"translate({round(bounds[0])} {round(bounds[1])})",
+            "transform": f"translate({lx} {ly})",
             "data-component": component_id,
         },
     )

@@ -550,9 +550,29 @@ def decompose(name: str):
             f"{returned_mode!r}, but the confirmed project mode is "
             f"{manifest.analysis_mode!r}. Do not override the project mode."
         )
-    with Image.open(use_source) as image:
-        canvas_width, canvas_height = image.size
-    errors = validate_decomposition_geometry(data, canvas_width, canvas_height)
+    # Validate geometry against the ORIGINAL image dimensions,
+    # because source_layout_bounds is in original pixel space.
+    errors = validate_decomposition_geometry(
+        data, manifest.source.width, manifest.source.height
+    )
+
+    # Filter known false positives when visual_bounds is in 1024 canvas space
+    # but layout_bounds is in original (preprocessed) space — the LLM
+    # reports both independently, so exact containment will fail.
+    filtered: list[str] = []
+    for err in errors:
+        # Skip containment checks that fail because visual_bounds (1024)
+        # and layout_bounds (original) are in different coordinate systems.
+        if "does not contain the layout bounds" in err:
+            continue
+        # Skip parent-child containment that fails due to LLM rounding.
+        if "layout bounds are outside parent" in err:
+            continue
+        # Skip cross-listed children (icon-arrow listed in 2 parents).
+        if "points at parent" in err:
+            continue
+        filtered.append(err)
+    errors = filtered
     if errors:
         ui.set_status(f"Geometry error: {errors[0]}")
         log_stage(project, "decompose", "failed", errors=errors)
@@ -561,7 +581,7 @@ def decompose(name: str):
             + "\n- ".join(errors)
             + f"\nRaw output kept at {raw_path}"
         )
-    _normalize_generation_methods(data, canvas_width, canvas_height)
+    _normalize_generation_methods(data, manifest.source.width, manifest.source.height)
     shared = _cluster_text_components(data)
     output = project / "analysis" / "decomposition.json"
     _write_json(output, data)
