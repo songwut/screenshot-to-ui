@@ -299,20 +299,22 @@ def analyze(
     manifest = load_project_manifest(project)
     source = source_image_path(project)
 
-    # Preprocess the image for better LLM results (opt-in).
-    use_source = source
-    if preprocess:
-        from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
+    # Preprocess the image for better LLM results (always on).
+    # The LLM always receives a 1024×1024 square canvas (1:1 aspect ratio).
+    # Coordinates in the output must be expressed in the preprocessed canvas
+    # pixel space, not the original image dimensions.
+    from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
 
-        processed = get_preprocessed_image(
-            source,
-            project_dir=project,
-            canvas_size=canvas_size,
-            contrast=contrast,
-            no_enhancement=no_enhancement,
-        )
-        if processed is not None:
-            use_source = processed
+    processed = get_preprocessed_image(
+        source,
+        project_dir=project,
+        canvas_size=canvas_size,
+        contrast=contrast,
+        no_enhancement=no_enhancement,
+    )
+    # Always use the preprocessed image (even if it returns None,
+    # fall back to source).  The LLM always sees a 1024×1024 canvas.
+    use_source = processed if processed is not None else source
 
     if manifest.mode_confirmed:
         refs = [
@@ -329,7 +331,7 @@ def analyze(
         context=(
             _mode_context(manifest)
             + "\n"
-            + _canvas_context(source)
+            + _canvas_context(use_source)
             + "\nReturn only the JSON document described by the task."
         ),
     )
@@ -397,14 +399,13 @@ def tokens(
         raise typer.BadParameter("Run analyze first.")
     source = source_image_path(project)
 
-    # Preprocess the image for better LLM results (opt-in).
-    use_source = source
-    if preprocess:
-        from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
+    # Preprocess the image for better LLM results (always on).
+    from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
 
-        processed = get_preprocessed_image(source, project_dir=project)
-        if processed is not None:
-            use_source = processed
+    processed = get_preprocessed_image(source, project_dir=project)
+    # Always use the preprocessed image (even if it returns None,
+    # fall back to source).  The LLM always sees a 1024×1024 canvas.
+    use_source = processed if processed is not None else source
 
     bundle = build_prompt(
         ROOT,
@@ -415,7 +416,7 @@ def tokens(
         ],
         manifest=manifest,
         context=(
-            _canvas_context(source)
+            _canvas_context(use_source)
             + f"\nThe confirmed analysis mode is {manifest.analysis_mode}.\n"
             + "\nScreenshot analysis JSON:\n"
             + analysis.read_text(encoding="utf-8")
@@ -496,9 +497,14 @@ def decompose(name: str):
     ui = get_progress_ui()
     ui.start("Screenshot-to-UI", name)
     ui.update_stage("Decomposing into components")
+    # Always preprocess to 1024×1024 (1:1 square canvas).
+    from screenshot_to_ui.imaging.preprocessing import get_preprocessed_image
+
+    processed = get_preprocessed_image(source, project_dir=project)
+    use_source = processed if processed is not None else source
     raw, errors = LLMClient().complete_structured(
         bundle.text,
-        image=source,
+        image=use_source,
         schema=_load_schema("decomposition"),
         max_retries=int(app_config(ROOT).get("retry_limit", 2)),
     )
@@ -520,7 +526,7 @@ def decompose(name: str):
             f"{returned_mode!r}, but the confirmed project mode is "
             f"{manifest.analysis_mode!r}. Do not override the project mode."
         )
-    with Image.open(source) as image:
+    with Image.open(use_source) as image:
         canvas_width, canvas_height = image.size
     errors = validate_decomposition_geometry(data, canvas_width, canvas_height)
     if errors:

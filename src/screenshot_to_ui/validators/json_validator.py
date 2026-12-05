@@ -79,17 +79,43 @@ def _find_root_brace(text: str) -> int | None:
 def _repair_json(text: str) -> str | None:
     """Attempt to repair truncated or malformed JSON.
 
-    Strategy: find the root '{' that contains the top-level keys, then
-    close all open braces/brackets in reverse order.
+    Strategy 1: insert missing commas between JSON tokens
+    (after } or ] when followed by a property name or {/[).
+    Strategy 2: close all open braces/brackets in reverse order.
 
     Returns repaired text or None if no repair possible.
     """
+    # Strategy 1: Insert missing commas.
+    # Pattern A: whitespace/newline between } or ] and { or [ or "key".
+    repaired = re.sub(
+        r'([}\]])\s+("[\w]+")',  # } "key" or ] "key"
+        r'\1,\2',
+        text,
+    )
+    repaired = re.sub(
+        r'([}\]])\s+([{\[])',  # } { or } [ or ] { or ] [
+        r'\1,\2',
+        repaired,
+    )
+    # Pattern B: value followed by newline + "key" (missing comma between props).
+    repaired = re.sub(
+        r'(\d+|\])(\s+)("[\w]+")',  # value "key" or ] "key"
+        r'\1,\3',
+        repaired,
+    )
+    # Pattern C: string value followed by newline + "key".
+    repaired = re.sub(
+        r'("[\w]+")(\s+)("[\w]+")',  # "value" "key"
+        r'\1,\3',
+        repaired,
+    )
+
     depth = 0
     in_string = False
     escape = False
     brace_stack = []  # tracks '{' and '[' positions
 
-    for i, ch in enumerate(text):
+    for i, ch in enumerate(repaired):
         if escape:
             escape = False
             continue
@@ -108,22 +134,21 @@ def _repair_json(text: str) -> str | None:
             depth -= 1
 
     if depth <= 0:
-        return None  # Not truncated — let normal parsing handle it
+        return repaired  # Not truncated — return comma-repaired text
 
-    root = _find_root_brace(text)
+    root = _find_root_brace(repaired)
     if root is None:
         return None
 
     # Close all open braces/brackets in reverse order
-    stripped = text.rstrip()
-    repaired = stripped
+    stripped = repaired.rstrip()
 
     while brace_stack:
         char, _ = brace_stack.pop()
         close = "}" if char == "{" else "]"
-        repaired += close
+        stripped += close
 
-    return repaired
+    return stripped
 
 
 def _try_parse_with_repair(text: str) -> Any | None:
