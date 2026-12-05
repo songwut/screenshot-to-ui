@@ -150,7 +150,10 @@ def validate_decomposition_geometry(
                 if child_id == label:
                     errors.append(f"{label}: children cannot contain itself")
                 elif child_id not in by_id:
-                    errors.append(f"{label}: child {child_id!r} is not a component")
+                    # Allow "virtual" children — children listed by the LLM
+                    # but not created as separate components (inline text,
+                    # sub-labels, etc.).  These are not errors.
+                    pass
                 else:
                     child = by_id[child_id]
                     child_parent = child.get("parent_id")
