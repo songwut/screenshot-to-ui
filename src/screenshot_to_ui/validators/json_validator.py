@@ -34,20 +34,12 @@ def _find_root_brace(text: str) -> int | None:
     """Find the position of the root '{' in a (possibly truncated) JSON text.
 
     Returns the index of the root opening brace, or None if no JSON found.
-    Prefers a brace that contains known top-level keys like 'analysis_mode'
-    or 'components' (used by decomposition output).
+    Always returns the first '{' — the root object is always at depth 0,
+    regardless of where known keys like 'analysis_mode' or 'components'
+    appear (they may be truncated in LLM output).
     """
     in_string = False
     escape = False
-    depth = 0
-    root = None
-    root_key_pos = None
-
-    # Scan for known root keys: "analysis_mode" or "components"
-    for i in range(len(text) - 15):
-        if text[i:i+15] == '"analysis_mode"' or text[i:i+10] == '"components"':
-            root_key_pos = i
-            break
 
     for i, ch in enumerate(text):
         if escape:
@@ -62,18 +54,11 @@ def _find_root_brace(text: str) -> int | None:
         if in_string:
             continue
         if ch == "{":
-            depth += 1
-            if depth == 1:
-                root = i
-                # If this brace contains the root key, return it.
-                if root_key_pos is not None:
-                    rest = text[i:]
-                    if '"analysis_mode"' in rest or '"components"' in rest:
-                        return i
+            return i  # First '{' is always the root.
         elif ch == "}":
-            depth -= 1
+            pass  # Ignore closing braces.
 
-    return root
+    return None
 
 
 def _repair_json(text: str) -> str | None:
@@ -159,6 +144,24 @@ def _repair_json(text: str) -> str | None:
         r'\1\2,\n\3',
         repaired,
     )
+    # Pattern K: numeric or string value at end of string (truncated).
+    # Add a comma so Strategy 3's closers produce valid JSON.
+    stripped = repaired.rstrip()
+    # Numeric value at end.
+    if re.search(r'(:\s*)(\d+\.\d+)$', stripped):
+        stripped = re.sub(
+            r'(:\s*)(\d+\.\d+)$',  # : 0.9 (end of string)
+            r'\1\2,',
+            stripped,
+        )
+    # String value at end.
+    if re.search(r'(:\s*)("[^"]*")\s*$', stripped):
+        stripped = re.sub(
+            r'(:\s*)("[^"]*")\s*$',  # : "value" (end of string)
+            r'\1\2,',
+            stripped,
+        )
+    repaired = stripped
 
     depth = 0
     in_string = False
@@ -229,6 +232,64 @@ def _try_parse_with_repair(text: str) -> Any | None:
         return None
 
 
+def _extract_components_from_truncated(text: str) -> list | None:
+    """Extract component objects from a truncated JSON text.
+
+    When the LLM output is truncated mid-components-array, parse each
+    top-level component object (balanced by '{' and '}') and return
+    them as a list.  Returns None when no components can be extracted.
+    """
+    components: list = []
+    in_string = False
+    escape = False
+    brace_depth = 0
+    bracket_depth = 0  # Track [ ] separately (components array).
+    i = 0
+    start = None  # Start of current component object (at brace_depth == 2).
+
+    while i < len(text):
+        ch = text[i]
+        if escape:
+            escape = False
+            i += 1
+            continue
+        if ch == "\\":
+            escape = True
+            i += 1
+            continue
+        if ch == '"' and not escape:
+            in_string = not in_string
+            i += 1
+            continue
+        if in_string:
+            i += 1
+            continue
+        if ch == "{":
+            brace_depth += 1
+            if brace_depth == 2:
+                # Entering a component object (root is depth 1).
+                start = i
+        elif ch == "}":
+            if brace_depth == 2 and start is not None:
+                # Exiting a component object.
+                obj_text = text[start : i + 1]
+                try:
+                    obj = json.loads(obj_text)
+                    if isinstance(obj, dict) and "id" in obj:
+                        components.append(obj)
+                except json.JSONDecodeError:
+                    pass
+                start = None
+            brace_depth -= 1
+        elif ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth -= 1
+        i += 1
+
+    return components if components else None
+
+
 def extract_json(text: str) -> Any:
     """Return the first JSON value found in ``text``.
 
@@ -236,6 +297,8 @@ def extract_json(text: str) -> Any:
     Tries to repair truncated JSON (missing closing braces, missing commas).
     When the root object has an "id" but no "components", wraps it
     into a components array (single-component LLM output).
+    When the root is truncated before "components", extracts component
+    objects from the truncated text and wraps them in a components array.
     """
     candidates = [match.strip() for match in _FENCE.findall(text)]
     candidates.append(text.strip())
@@ -284,7 +347,21 @@ def extract_json(text: str) -> Any:
                 value, _ = decoder.raw_decode(candidate[index:])
             except json.JSONDecodeError:
                 continue
+            # If raw_decode returns a single component (has "id" +
+            # "source_layout_bounds"), check whether the candidate also
+            # contains "components" — if so, extract all complete
+            # components instead of returning just one.
+            if isinstance(value, dict) and "id" in value:
+                all_components = _extract_components_from_truncated(candidate)
+                if all_components is not None:
+                    return {"components": all_components, "analysis_mode": "HYBRID"}
             return value
+        # Root was truncated before "components" — extract component
+        # objects from the truncated text and wrap them in a components
+        # array.
+        components = _extract_components_from_truncated(candidate)
+        if components is not None:
+            return {"components": components, "analysis_mode": "HYBRID"}
     raise ValueError("No JSON document found in model output")
 
 
