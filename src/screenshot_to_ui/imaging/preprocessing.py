@@ -12,6 +12,7 @@ for all geometry operations.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import cv2
@@ -379,6 +380,16 @@ def get_preprocessed_image(
 
     result = preprocess_image(source_path, **kwargs)
     _preprocessed_cache[cache_key] = result
+
+    # Also save transform metadata to /analysis/ for downstream use.
+    output_path = result.get("output_path")
+    transform_path = result.get("transform_path")
+    if output_path and transform_path:
+        analysis_dir = Path(project_dir) / "analysis"
+        analysis_dir.mkdir(parents=True, exist_ok=True)
+        analysis_transform = analysis_dir / "preprocessed.transform.json"
+        shutil.copy2(transform_path, analysis_transform)
+
     return Path(result["output_path"]) if result.get("output_path") else None
 
 

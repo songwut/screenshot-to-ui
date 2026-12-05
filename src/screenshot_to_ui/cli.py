@@ -355,6 +355,30 @@ def analyze(
             + f"\nRaw output kept at {raw_path}"
         )
     data = extract_json(raw)
+
+    # Convert visual_bounds (1024 canvas space) → layout_bounds (original space).
+    # LLM sees the preprocessed 1024×1024 image, so its coordinates are in
+    # canvas pixel space.  We store the original-image coordinates in
+    # layout_bounds so cropping uses the true source dimensions.
+    try:
+        transform_path = project / "analysis" / "preprocessed.transform.json"
+        if transform_path.is_file():
+            transform = json.loads(transform_path.read_text(encoding="utf-8"))
+            regions = data.get("regions")
+            if regions:
+                from screenshot_to_ui.imaging.preprocessing import (
+                    processed_bbox_to_original,
+                )
+
+                for region in regions:
+                    vb = region.get("visual_bounds")
+                    if vb and len(vb) == 4:
+                        region["layout_bounds"] = processed_bbox_to_original(
+                            vb, transform
+                        )
+    except Exception:  # noqa: BLE001
+        pass  # missing transform is non-fatal; layout_bounds stays as-is
+
     output = project / "analysis" / "screenshot-analysis.json"
     _write_json(output, data)
     record_stage(project, "analyze", "completed")
