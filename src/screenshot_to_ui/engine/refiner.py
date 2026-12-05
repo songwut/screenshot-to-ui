@@ -110,7 +110,7 @@ def run_refinement(
     if transform:
         scale_factor = 1.0 / transform.get("scale", 1.0)
 
-    cv_candidates, _, cv_error = detect_regions(detect_source, scale_factor=scale_factor)
+    cv_candidates, _, cv_error = detect_regions(detect_source, scale_factor=scale_factor, no_dedup=True)
 
     # Transform CV boxes from preprocessed space to original space.
     # Keep original proportions — do NOT clamp to image bounds.

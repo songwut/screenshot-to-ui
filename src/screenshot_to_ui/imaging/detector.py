@@ -51,6 +51,7 @@ def _dominant_color(mask: np.ndarray, original: np.ndarray) -> str:
 def detect_regions(
     image_path: Path,
     scale_factor: float = 1.0,
+    no_dedup: bool = False,
 ) -> tuple[list[CVCandidate], list[OCRText], str | None]:
     """Detect visual regions in *image_path* using OpenCV heuristics.
 
@@ -58,6 +59,7 @@ def detect_regions(
         image_path: Path to the original (full-resolution) image.
         scale_factor: If the image was resized for analysis (e.g. 0.5), this
             is 1/scale_factor so coordinates can be mapped back to original.
+        no_dedup: If True, skip deduplication (return all detected regions).
 
     Returns:
         (candidates, ocr_text_from_image, error_string).
@@ -98,13 +100,13 @@ def detect_regions(
             255,
             cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
             cv2.THRESH_BINARY_INV,
-            blockSize=31,
+            blockSize=15,  # smaller → more regions → more boxes
             C=5,
         )
 
         # Morphological closing to merge nearby pixels in the same region.
         kernel = cv2.getStructuringElement(
-            cv2.MORPH_RECT, (7, 7)
+            cv2.MORPH_RECT, (3, 3)  # smaller → less merge → more boxes
         )
         closed = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
 
@@ -113,7 +115,8 @@ def detect_regions(
             closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
 
-        min_area = 400  # pixels in resized image
+        min_area = 100  # pixels in resized image (lower → more boxes)
+        min_cc_area = 10  # lower threshold for connected components (show all)
         image_h, image_w = resized.shape[:2]
         for cnt in contours:
             area = cv2.contourArea(cnt)
@@ -187,7 +190,7 @@ def detect_regions(
                 int(stats[i, cv2.CC_STAT_HEIGHT]),
                 int(stats[i, cv2.CC_STAT_AREA]),
             )
-            if area < min_area:
+            if area < min_cc_area:
                 continue
 
             # Skip connected components touching 2+ image edges (background).
@@ -196,8 +199,6 @@ def detect_regions(
             comp_top = int(cy - ch / 2)
             comp_right = int(cx + cw / 2)
             comp_bottom = int(cy + ch / 2)
-            if sum([comp_left <= 5, comp_top <= 5, comp_right >= image_w - 5, comp_bottom >= image_h - 5]) >= 2:
-                continue
 
             candidate_counter += 1
             aspect = cw / max(ch, 1)
@@ -223,7 +224,8 @@ def detect_regions(
             )
 
         # Deduplicate: remove candidates that are mostly overlapped by a larger one.
-        candidates = _deduplicate_candidates(candidates)
+        if not no_dedup:
+            candidates = _deduplicate_candidates(candidates)
 
         return candidates, [], None
 
